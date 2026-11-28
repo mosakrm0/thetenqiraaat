@@ -7,7 +7,6 @@ at most once per run instead of 114 times.
 """
 import argparse
 import logging
-import sqlite3
 import sys
 import time
 from pathlib import Path
@@ -18,7 +17,12 @@ from urllib3.util.retry import Retry
 
 sys.path.insert(0, str(Path(__file__).parent))
 from config import DB_PATH, KFGQPC_JSON_URLS, QIRAAT
-from db import init_db, seed_count_notes_from_file, seed_variants_from_file
+from db import (
+    get_db_connection,
+    init_db,
+    seed_count_notes_from_file,
+    seed_variants_from_file,
+)
 from services.qiraat import sync_ayah_map_from_github, sync_qiraat_notes_from_github
 
 REQUEST_TIMEOUT = 15
@@ -129,7 +133,8 @@ def fetch_qiraa_ayahs(session, surah, qiraa, kfgqpc_cache: dict):
 
 def seed(start_surah=1, end_surah=114, pause=0.1, qiraa_filter: set[str] | None = None, force: bool = False):
     kfgqpc_cache: dict = {}
-    with sqlite3.connect(str(DB_PATH)) as conn:
+    conn = get_db_connection(DB_PATH)
+    try:
         c = conn.cursor()
         session = build_http_session()
         try:
@@ -172,6 +177,8 @@ def seed(start_surah=1, end_surah=114, pause=0.1, qiraa_filter: set[str] | None 
                         time.sleep(pause)
         finally:
             session.close()
+    finally:
+        conn.close()
 
     logger.info('Seeding complete.')
 
@@ -195,20 +202,29 @@ if __name__ == '__main__':
     init_db()
 
     if args.seed_variants:
-        with sqlite3.connect(str(DB_PATH)) as conn:
+        conn = get_db_connection(DB_PATH)
+        try:
             v_cnt = seed_variants_from_file(conn)
             n_cnt = seed_count_notes_from_file(conn)
             logger.info('Seeded variants (+%s), count notes (+%s).', v_cnt, n_cnt)
+        finally:
+            conn.close()
 
     if args.sync_ayah_map:
-        with sqlite3.connect(str(DB_PATH)) as conn:
+        conn = get_db_connection(DB_PATH)
+        try:
             added = sync_ayah_map_from_github(conn)
             logger.info('Synced qiraat-ayah-map (+%s rows).', added)
+        finally:
+            conn.close()
 
     if args.sync_qiraat_notes:
-        with sqlite3.connect(str(DB_PATH)) as conn:
+        conn = get_db_connection(DB_PATH)
+        try:
             added = sync_qiraat_notes_from_github(conn)
             logger.info('Synced 604-page qiraat-notes (+%s rows).', added)
+        finally:
+            conn.close()
 
     if not args.skip_ayahs:
         start = max(1, min(114, args.start_surah))

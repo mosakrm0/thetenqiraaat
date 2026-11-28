@@ -1,20 +1,9 @@
-<!DOCTYPE html>
-<html lang="ar" dir="rtl" data-theme="light">
-<head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-<title>فيديو تعريفي — القراءات العشر</title>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Amiri+Quran&family=Amiri:wght@400;700&family=Cairo:wght@400;700&family=JetBrains+Mono:wght@400;700&family=Silkscreen:wght@400;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="/static/style.css">
-</head>
-<body>
-<div class="sys-status-bar">
-  <span>النظام جاهز · فيديو تعريفي بالمنصة</span>
-  <a href="/" class="sys-status-link">العودة للرئيسية</a>
-</div>
+{% extends "base.html" %}
+{% block title %}فيديو تعريفي — القراءات العشر{% endblock %}
+{% block status_text %}النظام جاهز · فيديو تعريفي بالمنصة{% endblock %}
+{% block status_link %}<a href="/" class="sys-status-link">العودة للرئيسية</a>{% endblock %}
 
+{% block content %}
 <div id="app">
   <div id="main" style="width:100%">
     <header id="topbar">
@@ -26,7 +15,7 @@
         <a class="tab active" href="/intro">فيديو تعريفي</a>
         <a class="tab" href="/feedback">تواصل</a>
       </nav>
-      <button id="theme-toggle" class="v-btn" type="button" onclick="toggleTheme()">النمط الداكن</button>
+      <button id="theme-toggle" class="v-btn" type="button">النمط الداكن</button>
     </header>
 
     <main id="content">
@@ -54,8 +43,4 @@
     </main>
   </div>
 </div>
-
-<script src="/static/common.js"></script>
-<script>Common.initTheme();</script>
-</body>
-</html>
+{% endblock %}

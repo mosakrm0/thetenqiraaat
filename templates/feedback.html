@@ -1,20 +1,9 @@
-<!DOCTYPE html>
-<html lang="ar" dir="rtl" data-theme="light">
-<head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-<title>تواصل واقتراحات</title>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Amiri+Quran&family=Amiri:wght@400;700&family=Cairo:wght@400;700&family=JetBrains+Mono:wght@400;700&family=Silkscreen:wght@400;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="/static/style.css">
-</head>
-<body>
-<div class="sys-status-bar">
-  <span>النظام جاهز · التواصل والاقتراحات</span>
-  <a href="/" class="sys-status-link">العودة للرئيسية</a>
-</div>
+{% extends "base.html" %}
+{% block title %}تواصل واقتراحات{% endblock %}
+{% block status_text %}النظام جاهز · التواصل والاقتراحات{% endblock %}
+{% block status_link %}<a href="/" class="sys-status-link">العودة للرئيسية</a>{% endblock %}
 
+{% block content %}
 <div id="app">
   <div id="main" style="width:100%">
     <header id="topbar">
@@ -26,12 +15,12 @@
         <a class="tab" href="/intro">فيديو تعريفي</a>
         <a class="tab active" href="/feedback">تواصل</a>
       </nav>
-      <button id="theme-toggle" class="v-btn" type="button" onclick="toggleTheme()">النمط الداكن</button>
+      <button id="theme-toggle" class="v-btn" type="button">النمط الداكن</button>
     </header>
 
-    <div id="content">
+    <main id="content">
       <div class="workspace-hdr">
-        <div class="tb-name">تواصل واقتراحات</div>
+        <h1 class="tb-name">تواصل واقتراحات</h1>
         <div class="tb-meta">أرسل شكوى، اقتراحاً، أو ملاحظة علمية لتحسين المنصة</div>
       </div>
 
@@ -41,7 +30,7 @@
           <span class="mono">CONTACT</span>
         </div>
         <div class="v-window-body">
-          <h1 class="feedback-title">كيف يمكننا تحسين الموقع؟</h1>
+          <h2 class="feedback-title">كيف يمكننا تحسين الموقع؟</h2>
           <p class="feedback-sub">للتواصل السريع، راسلنا مباشرة عبر البريد الإلكتروني التالي:</p>
 
           <div class="fb-direct-contact">
@@ -55,11 +44,7 @@
           </div>
         </div>
       </section>
-    </div>
+    </main>
   </div>
 </div>
-
-<script src="/static/common.js"></script>
-<script>Common.initTheme();</script>
-</body>
-</html>
+{% endblock %}

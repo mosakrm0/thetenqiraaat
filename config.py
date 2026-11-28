@@ -6,8 +6,38 @@ DB_PATH = BASE_DIR / 'quran.db'
 DATA_DIR = BASE_DIR / 'data'
 CACHE_DIR = BASE_DIR / '.cache'
 
-REQUEST_TIMEOUT = float(os.getenv('QURAN_API_TIMEOUT', '12'))
-REQUEST_RETRIES = int(os.getenv('QURAN_API_RETRIES', '2'))
+
+def _env_int(name: str, default: int, min_val: int | None = None) -> int:
+    raw = os.getenv(name, '').strip()
+    if not raw:
+        val = default
+    else:
+        try:
+            val = int(raw)
+        except ValueError:
+            val = default
+    if min_val is not None and val < min_val:
+        return min_val
+    return val
+
+
+def _env_float(name: str, default: float, min_val: float | None = None) -> float:
+    raw = os.getenv(name, '').strip()
+    if not raw:
+        val = default
+    else:
+        try:
+            val = float(raw)
+        except ValueError:
+            val = default
+    if min_val is not None and val < min_val:
+        return min_val
+    return val
+
+
+REQUEST_TIMEOUT = _env_float('QURAN_API_TIMEOUT', 12.0, min_val=1.0)
+REQUEST_RETRIES = _env_int('QURAN_API_RETRIES', 2, min_val=0)
+SAFE_CACHE_MAX_ENTRIES = _env_int('SAFE_CACHE_MAX_ENTRIES', 5000, min_val=100)
 MAX_AUDIO_PROXY_BYTES = 50 * 1024 * 1024  # 50 MB safety cap
 
 KFGQPC_CACHE_TTL_SEC = 60 * 60 * 12
@@ -85,14 +115,14 @@ QF_CHAPTER_CACHE_TTL_SEC = 60 * 60 * 3
 QF_PUBLIC_AUDIO_TTL_SEC  = 60 * 60 * 6
 
 QF_QIRAAT_SCOPE            = os.getenv('QF_QIRAAT_SCOPE', 'qiraat.read').strip() or 'qiraat.read'
-QF_QIRAAT_CACHE_TTL_SEC    = int(os.getenv('QF_QIRAAT_CACHE_TTL_SEC', str(60 * 60 * 6)))
-QF_QIRAAT_NEGATIVE_TTL_SEC = int(os.getenv('QF_QIRAAT_NEGATIVE_TTL_SEC', str(60 * 15)))
+QF_QIRAAT_CACHE_TTL_SEC    = _env_int('QF_QIRAAT_CACHE_TTL_SEC', 60 * 60 * 6, min_val=60)
+QF_QIRAAT_NEGATIVE_TTL_SEC = _env_int('QF_QIRAAT_NEGATIVE_TTL_SEC', 60 * 15, min_val=30)
 QF_QIRAAT_LANGUAGE         = os.getenv('QF_QIRAAT_LANGUAGE', 'ar').strip() or 'ar'
 QF_QIRAAT_TEXT_FIELD       = os.getenv('QF_QIRAAT_TEXT_FIELD', 'text_uthmani').strip() or 'text_uthmani'
 
 RATELIMIT_STORAGE_URI = os.getenv('RATELIMIT_STORAGE_URI', 'memory://').strip() or 'memory://'
-MAX_TRANSLATIONS_PER_REQUEST = int(os.getenv('MAX_TRANSLATIONS_PER_REQUEST', '12'))
-TRUST_PROXY_COUNT = int(os.getenv('TRUST_PROXY_COUNT', '0'))
+MAX_TRANSLATIONS_PER_REQUEST = _env_int('MAX_TRANSLATIONS_PER_REQUEST', 12, min_val=1)
+TRUST_PROXY_COUNT = _env_int('TRUST_PROXY_COUNT', 0, min_val=0)
 
 IMAMS = [
     {'key': 'nafi',         'name': 'نافع المدني',        'order': 1},

@@ -518,11 +518,8 @@ def parse_qf_chapter_matrix(surah_id: int, pages_payloads: list[dict]) -> dict[s
             reading_id = rd.get('id')
 
             for qk in r_keys:
-                # Never emit a self-diff card on Hafs for the Hafs reading itself
-                if qk == 'hafs' and not differs:
-                    continue
-                # Only emit differing readings on non-Hafs riwayat so inline highlights mark real diffs
-                if qk != 'hafs' and not differs:
+                # Only emit differing readings so inline highlights mark real diffs
+                if not differs:
                     continue
                 shared = [k for k in r_keys if k != qk]
                 item = {

@@ -1,20 +1,8 @@
-<!DOCTYPE html>
-<html lang="ar" dir="rtl" data-theme="light">
-<head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-<title>القراءات العشر والترجمات القرآنية</title>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Amiri+Quran&family=Amiri:wght@400;700&family=Cairo:wght@400;700&family=JetBrains+Mono:wght@400;700&family=Silkscreen:wght@400;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="/static/style.css">
-</head>
-<body class="vintage-landing-body">
-<div class="sys-status-bar">
-  <span>النظام جاهز · القراءات العشر المتواترة · 114 سورة · 20 رواية</span>
-  <a href="/feedback" class="sys-status-link">تواصل واقتراحات</a>
-</div>
+{% extends "base.html" %}
+{% block title %}القراءات العشر والترجمات القرآنية{% endblock %}
+{% block body_attrs %} class="vintage-landing-body"{% endblock %}
 
+{% block content %}
 <header class="os-topbar">
   <div class="os-brand">
     <span class="os-brand-badge">QIRAAT-OS</span>
@@ -27,7 +15,7 @@
     <a class="tab" href="/intro">فيديو تعريفي</a>
     <a class="tab" href="/feedback">تواصل</a>
   </nav>
-  <button class="v-btn" id="landing-theme-toggle" type="button" onclick="toggleTheme()">النمط الداكن</button>
+  <button class="v-btn" id="landing-theme-toggle" type="button">النمط الداكن</button>
 </header>
 
 <main class="landing-wrap">
@@ -43,7 +31,7 @@
       <div class="metric-sub">فهرس محلي فوري</div>
     </div>
     <div class="metric-card">
-      <div class="metric-label">الروايات العشر</div>
+      <div class="metric-label">الروايات المتاحة</div>
       <div class="metric-val mono">20</div>
       <div class="metric-sub">عبر الأئمة العشرة</div>
     </div>
@@ -97,7 +85,4 @@
     </a>
   </section>
 </main>
-<script src="/static/common.js"></script>
-<script>Common.initTheme();</script>
-</body>
-</html>
+{% endblock %}

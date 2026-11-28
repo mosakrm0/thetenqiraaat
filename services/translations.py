@@ -309,6 +309,7 @@ def _fetch_local_hafs_ayahs(surah_id: int) -> dict[int, str]:
     for r in rows:
         a = int(r['ayah'])
         txt = str(r['text'] or '').lstrip('\ufeff').strip()
+        txt = re.sub(r'[\u00A0\s]+[٠-٩0-9۞۩]+$', '', txt).strip()
         if a == 1 and surah_id not in (1, 9):
             words = txt.split()
             if len(words) > 4 and [_norm_basmala_word(w) for w in words[:4]] == ['بسم', 'الله', 'الرحمن', 'الرحيم']:
@@ -444,39 +445,6 @@ def fetch_translations_for_surah(surah_id: int, req_keys: list[str]) -> tuple[di
             }, 0
 
         source = meta.get('source')
-        mode = meta.get('mode') or 'ayah-text'
-
-        if mode == 'ayah-audio' and source == 'everyayah':
-            try:
-                track_id = int(meta.get('trackId'))
-                track = everyayah_find_track(track_id)
-                if not track:
-                    raise ValueError('Track not found')
-                ayah_count = everyayah_ayah_count_for_surah(surah_id)
-                ayah_map = {i: everyayah_build_ayah_url(track['subfolder'], surah_id, i) for i in range(1, ayah_count + 1)}
-                return key, {
-                    'key':          key,
-                    'mode':         'ayah-audio',
-                    'name':         meta.get('name'),
-                    'source':       source,
-                    'language':     meta.get('language', ''),
-                    'direction':    meta.get('direction', 'ltr'),
-                    'fetch_status': 'fetched',
-                    'ayah_map':     ayah_map,
-                    'ayah_count':   ayah_count,
-                    'error':        None,
-                }, ayah_count
-            except (requests.RequestException, RuntimeError, TypeError, ValueError) as exc:
-                return key, {
-                    'key':          key,
-                    'mode':         'ayah-audio',
-                    'name':         meta.get('name'),
-                    'source':       source,
-                    'language':     meta.get('language', ''),
-                    'direction':    meta.get('direction', 'ltr'),
-                    'fetch_status': 'error',
-                    'error':        str(exc),
-                }, 0
 
         if key == 'hafs_ar_text':
             ayahs = _fetch_local_hafs_ayahs(surah_id)

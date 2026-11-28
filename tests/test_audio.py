@@ -90,6 +90,8 @@ class TestAudioService(unittest.TestCase):
                 self.assertEqual(res['mode'], 'ayah', f"{q['key']} should have mode='ayah'")
                 self.assertEqual(len(res['ayah_map']), 7, f"{q['key']} should have 7 ayahs for Fatiha")
                 self.assertTrue(res['ayah_map'][1].startswith('https://files.quranpedia.net/recitations/'))
+            # Negative cache ensures Quranpedia API is only attempted once while offline
+            self.assertEqual(mock_sess.return_value.get.call_count, 1)
 
     def test_mp3quran_mode_hint_matches_moshaf_timing(self):
         self.cache.set('mp3quran_riwayat_ar', [{'id': 9, 'name': 'قالون عن نافع'}], expire=3600)
@@ -130,6 +132,50 @@ class TestAudioService(unittest.TestCase):
         self.assertIsNone(self.cache.get('none_val', default=sentinel))
         self.assertIs(self.cache.get('expired_val', default=sentinel), sentinel)
         self.assertIs(self.cache.get('missing_val', default=sentinel), sentinel)
+
+    def test_safe_disk_cache_eviction_and_write_error_resilience(self):
+        bounded = SafeDiskCache(Path(self.tmpdir.name) / 'bounded', max_entries=5)
+        try:
+            for i in range(10):
+                self.assertTrue(bounded.set(f'k{i}', {'v': i}, expire=3600))
+            cnt = bounded._conn.execute('SELECT COUNT(*) FROM cache_entries').fetchone()[0]
+            self.assertLessEqual(cnt, 5)
+            bounded.close()
+            self.assertFalse(bounded.set('after_close', 1))
+        finally:
+            bounded.close()
+
+    def test_qdc_reciter_name_and_mp3quran_timing_isolation(self):
+        self.cache.set('qdc_chapter_reciters_en', [
+            {'id': 77, 'name': 'Sheikh Test', 'qirat': {'name': 'Hafs'}},
+        ], expire=3600)
+        self.cache.set('qdc_chapter_audio_77_1', {'surah_url': 'https://cdn.mp3quran.net/x.mp3', 'timings': {}}, expire=3600)
+        res = audio_svc._resolve_specific_reciter('hafs', 1, 'qdc_chapter:77')
+        self.assertEqual(res['reciter_name'], 'Sheikh Test')
+
+        # Reciter ID 999 in timing_reads must NOT mark moshaf ID 123 as timed-surah
+        self.cache.set('mp3quran_riwayat_ar', [{'id': 9, 'name': 'قالون عن نافع'}], expire=3600)
+        self.cache.set('mp3quran_timing_read_ids', [999], expire=3600)
+        self.cache.set('mp3quran_reciters_9', [{
+            'id': 999,
+            'name': 'Reciter Collision',
+            'moshaf': [{'id': 123, 'name': 'M', 'server': 'https://server8.mp3quran.net/x/', 'surah_total': 114, 'surah_list': ''}],
+        }], expire=3600)
+        recs = audio_svc.mp3quran_get_reciters_for_qiraa('qaloon', 1)
+        self.assertFalse(recs[0]['has_timing'])
+        self.assertEqual(recs[0]['mode_hint'], 'surah')
+
+    def test_qf_public_error_uses_short_ttl(self):
+        with patch('services.audio.get_http_session') as mock_sess:
+            mock_sess.return_value.get.side_effect = RuntimeError('timeout')
+            res = audio_svc.qf_public_get_chapter_audio_map(1, 7)
+            self.assertEqual(res, {})
+        row = self.cache._conn.execute(
+            "SELECT expires_at FROM cache_entries WHERE key='qf_public_audio_7_1'"
+        ).fetchone()
+        self.assertIsNotNone(row)
+        import time
+        self.assertLess(row[0] - time.time(), 300)
 
 
 if __name__ == '__main__':

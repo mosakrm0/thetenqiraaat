@@ -117,8 +117,8 @@ class TestAppRoutes(unittest.TestCase):
             self.assertEqual(resp.status_code, 200)
             html = resp.get_data(as_text=True)
             self.assertNotIn('جاري تحميل الفهرس...', html)
-            self.assertIn('window.__INITIAL_SURAHS__', html)
-            self.assertIn('pickSurah(114)', html)
+            self.assertIn('id="initial-surahs"', html)
+            self.assertIn('data-surah="114"', html)
         readings_html = self.client.get('/readings').get_data(as_text=True)
         self.assertIn('الروايات الثماني المتوفرة رقمياً تعرض نصها العثماني الكامل', readings_html)
 
@@ -291,7 +291,19 @@ class TestAppRoutes(unittest.TestCase):
             self.assertEqual(resp.headers.get('X-Content-Type-Options'), 'nosniff')
             self.assertEqual(resp.headers.get('X-Frame-Options'), 'DENY')
             self.assertEqual(resp.headers.get('Referrer-Policy'), 'strict-origin-when-cross-origin')
-            self.assertIn("default-src 'self'", resp.headers.get('Content-Security-Policy', ''))
+            csp = resp.headers.get('Content-Security-Policy', '')
+            self.assertIn("default-src 'self'", csp)
+            self.assertIn("script-src 'self';", csp)
+
+        # HSTS emitted when served over HTTPS
+        https_resp = self.client.get('/', base_url='https://localhost')
+        self.assertIn('max-age=31536000', https_resp.headers.get('Strict-Transport-Security', ''))
+
+        # Zero inline event handlers in templates
+        tpl_dir = Path(config.BASE_DIR) / 'templates'
+        for tpl in tpl_dir.glob('*.html'):
+            txt = tpl.read_text(encoding='utf-8')
+            self.assertIsNone(re.search(r'\bon(?:click|change|input|focus)=', txt), f'Inline handler in {tpl}')
 
         # Case-insensitive qiraat param
         r_upper = self.client.get('/api/surah/1?qiraat=HAFS,Warsh')
@@ -304,6 +316,11 @@ class TestAppRoutes(unittest.TestCase):
             r_rec = self.client.get(f'/api/audio/surah-map?qiraa=hafs&surah=1&reciter={bad}')
             self.assertEqual(r_rec.status_code, 400)
             self.assertFalse(r_rec.get_json()['available'])
+
+        # Out-of-bounds ayah_id rejected on verse/audio endpoints
+        self.assertEqual(self.client.get('/api/qiraat/verse/1/99999').status_code, 400)
+        self.assertEqual(self.client.get('/api/audio/ayah?qiraa=hafs&surah=1&ayah=99999').status_code, 400)
+        self.assertEqual(self.client.get('/api/qf/ayah-url?qiraa=hafs&surah=1&ayah=99999').status_code, 400)
 
         # JSON 404 on /api/*
         r_404 = self.client.get('/api/does-not-exist')
@@ -321,8 +338,23 @@ class TestAppRoutes(unittest.TestCase):
             'https://user:pass@everyayah.com/data/a.mp3',
             'https://evil-sub.mp3quran.net/index.html',
             'https://everyayah.com/../../etc/passwd',
+            'https://everyayah.com/data/%2e%2e/secret.mp3',
+            'https://everyayah.com/data/..;/secret.mp3',
+            'https://everyayah.com/data/..\\secret.mp3',
         ):
             self.assertEqual(self.client.get(f'/api/audio-proxy?url={bad_url}').status_code, 400)
+
+        # 206 Partial Content emits Vary: Range and private, no-store
+        r206 = MagicMock()
+        r206.status_code = 206
+        r206.headers = {'Content-Length': '4', 'Content-Type': 'audio/mpeg', 'Content-Range': 'bytes 0-3/100'}
+        r206.iter_content.return_value = [b'ID3\x03']
+        with patch('app.get_http_session') as gs:
+            gs.return_value.get.return_value = r206
+            resp206 = self.client.get('/api/audio-proxy?url=https://everyayah.com/data/001001.mp3', headers={'Range': 'bytes=0-3'})
+            self.assertEqual(resp206.status_code, 206)
+            self.assertEqual(resp206.headers.get('Vary'), 'Range')
+            self.assertIn('no-store', resp206.headers.get('Cache-Control', ''))
 
         for status, hdrs in (
             (302, {'Location': 'https://evil.com/x', 'Content-Length': '1', 'Content-Type': 'audio/mpeg'}),
@@ -379,7 +411,7 @@ class TestAppRoutes(unittest.TestCase):
         self.assertIn('diff-word-btn', sc_js)
         self.assertIn('qv-inspector', sc_js)
 
-        for tpl in ('readings.html', 'translations.html', 'intro.html'):
+        for tpl in ('readings.html', 'translations.html', 'intro.html', 'feedback.html'):
             html = (root / 'templates' / tpl).read_text(encoding='utf-8')
             self.assertIn('<main id="content">', html)
             self.assertIn('<h1 class="tb-name"', html)
@@ -397,6 +429,84 @@ class TestAppRoutes(unittest.TestCase):
         for tpl in ('readings.html', 'translations.html'):
             html = (root / 'templates' / tpl).read_text(encoding='utf-8')
             self.assertNotIn('id="r-end" min="1" step="1" value="7"', html)
+
+    def test_same_count_shifted_surah_alignment_and_khalaf_matcher_guards(self):
+        # Surah 3 style: same count (3 ayahs) but shifted boundaries
+        conn = db_mod.get_db_connection(self.tmp_db)
+        try:
+            conn.executemany(
+                'INSERT OR REPLACE INTO ayahs (surah, ayah, qiraa, text) VALUES (?, ?, ?, ?)',
+                [
+                    (3, 1, 'hafs', 'الٓمٓ'),
+                    (3, 2, 'hafs', 'ٱللَّهُ لَا إِلَٰهَ إِلَّا هُوَ ٱلْحَيُّ ٱلْقَيُّومُ'),
+                    (3, 3, 'hafs', 'نَزَّلَ عَلَيْكَ ٱلْكِتَٰبَ بِٱلْحَقِّ مُصَدِّقًا لِّمَا بَيْنَ يَدَيْهِ'),
+                    (3, 1, 'warsh', 'أَلَٓمِّٓ اللَّهُ لَا إِلَٰهَ إِلَّا هُوَ الْحَيُّ الْقَيُّومُ'),
+                    (3, 2, 'warsh', 'نَزَّلَ عَلَيْكَ الْكِتَٰبَ بِالْحَقِّ'),
+                    (3, 3, 'warsh', 'مُصَدِّقًا لِّمَا بَيْنَ يَدَيْهِ'),
+                ],
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        r3 = self.client.get('/api/surah/3?qiraat=hafs,warsh').get_json()
+        self.assertIn('أَلَٓمِّٓ', r3['data']['warsh']['ayahs'][0]['text'])
+        self.assertIn('الْحَيُّ', r3['data']['warsh']['ayahs'][1]['text'])
+        self.assertIn('نَزَّلَ', r3['data']['warsh']['ayahs'][2]['text'])
+
+        from services.qiraat import _match_riwayat_in_note
+        self.assertEqual(_match_riwayat_in_note('قرأ خلف عن حمزة بإشمام الصاد'), ['khalaf_hamzah'])
+        self.assertEqual(_match_riwayat_in_note('قرأ حمزة (خلف وخلاد) بحذف الألف'), ['khalaf_hamzah', 'khallad'])
+        self.assertEqual(_match_riwayat_in_note('قرأ قالون بخلف عنه'), ['qaloon'])
+        matched_imam = _match_riwayat_in_note('قرأ عاصم وحمزة والكسائي وخلف بفتح الياء')
+        self.assertIn('ishaq', matched_imam)
+        self.assertIn('idris', matched_imam)
+
+    def test_env_parsers_and_rate_limiter_429_json(self):
+        with patch.dict('os.environ', {'TEST_INT_EMPTY': '', 'TEST_INT_BAD': 'abc', 'TEST_INT_LOW': '0'}):
+            self.assertEqual(config._env_int('TEST_INT_EMPTY', 42), 42)
+            self.assertEqual(config._env_int('TEST_INT_BAD', 42), 42)
+            self.assertEqual(config._env_int('TEST_INT_LOW', 42, min_val=5), 5)
+            self.assertEqual(config._env_float('TEST_INT_EMPTY', 12.0), 12.0)
+
+        app_mod.limiter.enabled = True
+        try:
+            got_429 = False
+            for _ in range(35):
+                resp = self.client.get('/api/translations/catalog')
+                if resp.status_code == 429:
+                    got_429 = True
+                    self.assertEqual(resp.content_type, 'application/json')
+                    self.assertIn('Rate limit', resp.get_json().get('error', ''))
+                    break
+            self.assertTrue(got_429, 'Expected 429 JSON response when rate limit exceeded')
+        finally:
+            app_mod.limiter.enabled = False
+
+
+class TestRealQuranDbInvariants(unittest.TestCase):
+    def test_real_db_alignment_and_khalaf_coverage(self):
+        real_db = Path(config.BASE_DIR) / 'quran.db'
+        if not real_db.exists():
+            self.skipTest('quran.db not present')
+        conn = db_mod.get_db_connection(real_db)
+        try:
+            cnt = conn.execute("SELECT COUNT(*) FROM ayahs WHERE qiraa='hafs'").fetchone()[0]
+            if cnt < 6236:
+                self.skipTest('quran.db not fully seeded')
+            ishaq_cnt = conn.execute("SELECT COUNT(*) FROM qiraat_variants WHERE qiraa='ishaq'").fetchone()[0]
+            idris_cnt = conn.execute("SELECT COUNT(*) FROM qiraat_variants WHERE qiraa='idris'").fetchone()[0]
+            self.assertGreater(ishaq_cnt, 500)
+            self.assertGreater(idris_cnt, 500)
+        finally:
+            conn.close()
+
+        app_mod.app.config['TESTING'] = True
+        app_mod.limiter.enabled = False
+        client = app_mod.app.test_client()
+        r3 = client.get('/api/surah/3?qiraat=hafs,warsh').get_json()
+        self.assertIn('أَلَٓمِّٓ', r3['data']['warsh']['ayahs'][0]['text'])
+        self.assertIn('لْحَي', r3['data']['warsh']['ayahs'][1]['text'])
 
 
 if __name__ == '__main__':

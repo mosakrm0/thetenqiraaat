@@ -52,6 +52,59 @@ def _migrate_db(conn: sqlite3.Connection):
         conn.execute('PRAGMA user_version = 2')
         conn.commit()
 
+    if version < 3:
+        ayahs_row = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='ayahs'"
+        ).fetchone()
+        if ayahs_row and ayahs_row[0] and 'NOT NULL' not in ayahs_row[0]:
+            conn.execute('''CREATE TABLE ayahs_new (
+                id    INTEGER PRIMARY KEY AUTOINCREMENT,
+                surah INTEGER NOT NULL,
+                ayah  INTEGER NOT NULL,
+                qiraa TEXT NOT NULL,
+                text  TEXT NOT NULL,
+                UNIQUE(surah, ayah, qiraa)
+            )''')
+            conn.execute('''INSERT OR IGNORE INTO ayahs_new (id, surah, ayah, qiraa, text)
+                SELECT id, surah, ayah, qiraa, text FROM ayahs
+                WHERE surah IS NOT NULL AND ayah IS NOT NULL AND qiraa IS NOT NULL AND text IS NOT NULL''')
+            conn.execute('DROP TABLE ayahs')
+            conn.execute('ALTER TABLE ayahs_new RENAME TO ayahs')
+            conn.execute('CREATE INDEX IF NOT EXISTS idx_ayahs_surah_qiraa ON ayahs(surah, qiraa)')
+
+        has_notes = conn.execute(
+            "SELECT 1 FROM qiraat_variants WHERE source = 'shatibiyyah_durrah' LIMIT 1"
+        ).fetchone()
+        if has_notes:
+            from services.qiraat import _match_riwayat_in_note
+
+            rows = conn.execute(
+                '''SELECT DISTINCT surah, ayah, hafs_word, variant_text, note, rule_type
+                   FROM qiraat_variants
+                   WHERE source = 'shatibiyyah_durrah' '''
+            ).fetchall()
+            to_insert = []
+            for r in rows:
+                matched = _match_riwayat_in_note(r[4] or '')
+                if not matched:
+                    continue
+                if len(matched) >= 10:
+                    target_keys = ['_all']
+                else:
+                    target_keys = [rk for rk in matched if rk in ('ishaq', 'idris')]
+                for rk in target_keys:
+                    to_insert.append((r[0], r[1], rk, r[2], r[3], r[4], r[5], 'shatibiyyah_durrah'))
+            if to_insert:
+                conn.executemany(
+                    '''INSERT OR IGNORE INTO qiraat_variants
+                       (surah, ayah, qiraa, hafs_word, variant_text, note, rule_type, source)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?)''',
+                    to_insert,
+                )
+
+        conn.execute('PRAGMA user_version = 3')
+        conn.commit()
+
 
 def init_db(db_path: Path | str | None = None):
     target = str(db_path or DB_PATH)
@@ -61,10 +114,10 @@ def init_db(db_path: Path | str | None = None):
         c = conn.cursor()
         c.execute('''CREATE TABLE IF NOT EXISTS ayahs (
             id    INTEGER PRIMARY KEY AUTOINCREMENT,
-            surah INTEGER,
-            ayah  INTEGER,
-            qiraa TEXT,
-            text  TEXT,
+            surah INTEGER NOT NULL,
+            ayah  INTEGER NOT NULL,
+            qiraa TEXT NOT NULL,
+            text  TEXT NOT NULL,
             UNIQUE(surah, ayah, qiraa)
         )''')
         c.execute('CREATE INDEX IF NOT EXISTS idx_ayahs_surah_qiraa ON ayahs(surah, qiraa)')

@@ -27,6 +27,7 @@ from db import get_db_connection, init_db
 from services.audio import (
     everyayah_ayah_count_for_surah,
     everyayah_build_ayah_url,
+    get_surah_ayah_count,
     list_reciters_for_qiraa,
     qf_get_ayah_audio_url,
     qf_is_enabled,
@@ -73,7 +74,7 @@ limiter = Limiter(
 
 _CSP_POLICY = (
     "default-src 'self'; "
-    "script-src 'self' 'unsafe-inline'; "
+    "script-src 'self'; "
     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdn.jsdelivr.net; "
     "font-src 'self' data: https://fonts.gstatic.com https://cdn.jsdelivr.net; "
     "img-src 'self' data: https:; "
@@ -94,6 +95,8 @@ def _apply_security_and_compression(response: Response) -> Response:
     response.headers.setdefault('Referrer-Policy', 'strict-origin-when-cross-origin')
     response.headers.setdefault('Permissions-Policy', 'camera=(), microphone=(), geolocation=()')
     response.headers.setdefault('Content-Security-Policy', _CSP_POLICY)
+    if request.is_secure:
+        response.headers.setdefault('Strict-Transport-Security', 'max-age=31536000; includeSubDomains')
 
     if (
         not response.direct_passthrough
@@ -158,6 +161,7 @@ def _norm_basmala_word(w: str) -> str:
 
 def _clean_ayah_text(surah_id: int, ayah_num: int, text: str, strip_basmala: bool = False) -> str:
     s = str(text or '').lstrip('\ufeff').strip()
+    s = re.sub(r'[\u00A0\s]+[٠-٩0-9۞۩]+$', '', s).strip()
     if strip_basmala and ayah_num == 1 and surah_id not in (1, 9):
         words = s.split()
         if len(words) > 4 and [_norm_basmala_word(w) for w in words[:4]] == ['بسم', 'الله', 'الرحمن', 'الرحيم']:
@@ -197,6 +201,17 @@ def _skel_word(word: str) -> str:
     s = s.replace('ٱ', 'ا').replace('أ', 'ا').replace('إ', 'ا').replace('آ', 'ا')
     s = s.replace('ى', 'ي').replace('ة', 'ه').replace('ؤ', 'و').replace('ئ', 'ي').replace('ء', '')
     return re.sub(r'[^ا-ي]', '', s)
+
+
+def _needs_kufi_alignment(hafs_cleaned: dict[int, str], q_cleaned: dict[int, str]) -> bool:
+    if len(q_cleaned) != len(hafs_cleaned):
+        return True
+    for k, h_txt in hafs_cleaned.items():
+        hs = {_skel_word(w) for w in h_txt.split()} - {''}
+        qs = {_skel_word(w) for w in q_cleaned.get(k, '').split()} - {''}
+        if hs and qs and (len(hs & qs) / max(len(hs), len(qs))) < 0.35:
+            return True
+    return False
 
 
 def _align_surah_to_kufi(hafs_cleaned: dict[int, str], q_cleaned: dict[int, str]) -> dict[int, dict] | None:
@@ -419,7 +434,12 @@ def get_surah(surah_id):
         if missing_keys:
             fetch_status.update(fetch_external_and_store(surah_id, conn, missing_keys))
 
-        c.execute('SELECT ayah, qiraa, text FROM ayahs WHERE surah = ? ORDER BY ayah', (surah_id,))
+        db_fetch_keys = sorted(requested_set | ({'hafs'} if need_hafs else set()))
+        placeholders = ','.join('?' for _ in db_fetch_keys)
+        c.execute(
+            f'SELECT ayah, qiraa, text FROM ayahs WHERE surah = ? AND qiraa IN ({placeholders}) ORDER BY ayah',
+            [surah_id, *db_fetch_keys],
+        )
         rows = c.fetchall()
 
         variants_map, qf_meta = get_surah_variants_with_meta(conn, surah_id, requested_keys)
@@ -483,7 +503,7 @@ def get_surah(surah_id):
             and q.get('countingSystem') != 'kufi'
             and len(hafs_cleaned) >= 2
             and len(cleaned) >= 2
-            and len(cleaned) != len(hafs_cleaned)
+            and _needs_kufi_alignment(hafs_cleaned, cleaned)
         ):
             kufi_aligned = _align_surah_to_kufi(hafs_cleaned, cleaned)
 
@@ -564,6 +584,9 @@ def qiraat_juncture_detail(juncture_id):
 @limiter.limit('60 per minute')
 def qiraat_verse_matrix(surah_id, ayah_id):
     if surah_id < 1 or surah_id > 114 or ayah_id < 1:
+        return jsonify({'available': False, 'error': 'Invalid surah/ayah'}), 400
+    max_ayah = get_surah_ayah_count(surah_id)
+    if max_ayah and ayah_id > max_ayah:
         return jsonify({'available': False, 'error': 'Invalid surah/ayah'}), 400
 
     if qf_qiraat_is_enabled():
@@ -795,6 +818,9 @@ def ayah_audio():
 
     if surah_id < 1 or surah_id > 114 or ayah_id < 1:
         return jsonify({'available': False, 'error': 'Invalid surah/ayah'}), 400
+    max_ayah = get_surah_ayah_count(surah_id)
+    if max_ayah and ayah_id > max_ayah:
+        return jsonify({'available': False, 'error': 'Invalid surah/ayah'}), 400
     if qiraa_key not in QIRAAT_BY_KEY:
         return jsonify({'available': False, 'error': 'Invalid qiraa'}), 400
 
@@ -895,7 +921,8 @@ def audio_proxy():
 
     headers = {
         'Content-Type':            safe_ct,
-        'Cache-Control':           'public, max-age=3600',
+        'Cache-Control':           'private, no-store' if upstream.status_code == 206 else 'public, max-age=3600',
+        'Vary':                    'Range',
         'X-Content-Type-Options':  'nosniff',
         'Content-Security-Policy': "default-src 'none'; sandbox",
         'Content-Disposition':     'inline',
@@ -951,6 +978,9 @@ def qf_ayah_url():
     except (TypeError, ValueError):
         return jsonify({'available': False, 'error': 'Invalid surah/ayah'}), 400
     if surah_id < 1 or surah_id > 114 or ayah_id < 1:
+        return jsonify({'available': False, 'error': 'Invalid surah/ayah'}), 400
+    max_ayah = get_surah_ayah_count(surah_id)
+    if max_ayah and ayah_id > max_ayah:
         return jsonify({'available': False, 'error': 'Invalid surah/ayah'}), 400
     if qiraa not in QIRAAT_BY_KEY:
         return jsonify({'available': False, 'error': 'Invalid qiraa'}), 400

@@ -13,17 +13,20 @@
     getCachedJson,
     normalizeAudioUrl,
     buildProxyAudioUrl,
+    readInitialSurahs,
     toggleSidebar,
     closeSidebarOnMobile,
     initResponsiveShell,
   } = window.Common;
 
+  const MAX_TRANSLATIONS = 12;
   const cache = createCache('translations-cache-v4:');
 
   let allSurahs       = [];
   let curSurah        = null;
   let catalog         = [];
   let selected        = new Set(['hafs_ar_text']);
+  let hasUrlKeys      = false;
   let activeTab       = 'mushaf';
   let audios          = {};
   let searchQuery     = '';
@@ -106,7 +109,7 @@
     const el = document.getElementById('surah-list');
     if (!el) return;
     el.innerHTML = list.length
-      ? list.map(s => `<button type="button" class="s-item${curSurah?.number === s.number ? ' active' : ''}" onclick="pickSurah(${s.number})">
+      ? list.map(s => `<button type="button" class="s-item${curSurah?.number === s.number ? ' active' : ''}" data-surah="${s.number}">
           <span class="s-num">${s.number}</span>
           <span class="s-name">${escHtml(s.name)}</span>
           <span class="s-count">${s.numberOfAyahs}</span>
@@ -245,12 +248,30 @@
       await a.play();
       setState(pid, 'playing');
     } catch {
+      if (!a._proxied && buildProxyAudioUrl(a._origUrl)) return;
       setState(pid, 'idle');
       toast('تعذر تشغيل الصوت');
     }
   }
 
   document.addEventListener('click', (e) => {
+    const surahBtn = e.target.closest('[data-surah]');
+    if (surahBtn) {
+      const n = Number(surahBtn.dataset.surah);
+      if (n >= 1 && n <= 114) pickSurah(n);
+      return;
+    }
+
+    const actionEl = e.target.closest('[data-action]');
+    if (actionEl) {
+      const act = actionEl.dataset.action;
+      if (act === 'open-picker') { openPicker(true); return; }
+      if (act === 'reset-selected') { resetSelected(); return; }
+      if (act === 'retry-surahs') { loadSurahs(); return; }
+      if (act === 'retry-catalog') { loadCatalog(); return; }
+      if (act === 'retry-content') { loadContent(); return; }
+    }
+
     const rmBtn = e.target.closest('.tr-sel-remove[data-remove-key]');
     if (rmBtn) {
       removeSelected(rmBtn.dataset.removeKey);
@@ -315,8 +336,9 @@
 
   async function loadSurahs() {
     const el = document.getElementById('surah-list');
-    if (Array.isArray(window.__INITIAL_SURAHS__) && window.__INITIAL_SURAHS__.length) {
-      allSurahs = window.__INITIAL_SURAHS__;
+    const initial = readInitialSurahs();
+    if (initial) {
+      allSurahs = initial;
       renderList(allSurahs);
       return;
     }
@@ -328,7 +350,7 @@
       if (el) {
         el.innerHTML = `<div class="loader">
           <div class="loader-txt">تعذّر تحميل فهرس السور</div>
-          <button type="button" class="v-btn" style="margin-top:8px" onclick="loadSurahs()">إعادة المحاولة</button>
+          <button type="button" class="v-btn" style="margin-top:8px" data-action="retry-surahs">إعادة المحاولة</button>
         </div>`;
       }
       toast('تعذّر تحميل السور');
@@ -416,7 +438,7 @@
     const chosen = Array.from(selected).map(k => catalog.find(c => c.key === k)).filter(Boolean);
     if (!chosen.length) {
       bar.innerHTML = `<span class="tr-selected-lbl">المختارة: لا يوجد</span>
-        <button type="button" class="v-btn" onclick="openPicker(true)">اختر ترجمات</button>`;
+        <button type="button" class="v-btn" data-action="open-picker">اختر ترجمات</button>`;
       return;
     }
 
@@ -428,7 +450,7 @@
           <button type="button" class="tr-sel-remove" data-remove-key="${escAttr(item.key)}" aria-label="إزالة ${escAttr(label)}">x</button>
         </span>`;
       }).join('') +
-      `<button type="button" class="v-btn" onclick="resetSelected()">افتراضي</button>`;
+      `<button type="button" class="v-btn" data-action="reset-selected">افتراضي</button>`;
   }
 
   function renderEmptySelection() {
@@ -526,8 +548,15 @@
         ${item.has_audio ? '<span class="tr-opt-audio">[صوت]</span>' : ''}
       `;
       btn.onclick = () => {
-        if (selected.has(item.key)) selected.delete(item.key);
-        else selected.add(item.key);
+        if (selected.has(item.key)) {
+          selected.delete(item.key);
+        } else {
+          if (selected.size >= MAX_TRANSLATIONS) {
+            toast(`الحد الأقصى ${MAX_TRANSLATIONS} ترجمة في المرة الواحدة`);
+            return;
+          }
+          selected.add(item.key);
+        }
         renderSelectedBar();
         buildChips();
         syncUrlState();
@@ -559,7 +588,17 @@
       });
       catalog = (d.items || []).filter(x => x.mode === 'ayah-text');
 
-      if (selected.size <= 1) {
+      if (catalog.length) {
+        const validKeys = new Set(catalog.map(x => x.key));
+        const filtered = Array.from(selected).filter(k => validKeys.has(k)).slice(0, MAX_TRANSLATIONS);
+        if (filtered.length) {
+          selected = new Set(filtered);
+        } else {
+          selected = new Set(['hafs_ar_text'].filter(k => validKeys.has(k)));
+        }
+      }
+
+      if (!hasUrlKeys && selected.size <= 1) {
         const en = catalog.find(x => x.edition === 'en.sahih') || catalog.find(x => (x.language || '') === 'en');
         if (en) selected.add(en.key);
       }
@@ -571,7 +610,7 @@
     } catch {
       if (wrap) {
         wrap.innerHTML = `<div class="tr-more-hint" style="padding:12px">تعذّر تحميل قائمة الترجمات
-          <button type="button" class="v-btn" style="margin-right:8px" onclick="loadCatalog()">إعادة المحاولة</button></div>`;
+          <button type="button" class="v-btn" style="margin-right:8px" data-action="retry-catalog">إعادة المحاولة</button></div>`;
       }
       toast('تعذّر تحميل قائمة الترجمات');
     }
@@ -626,7 +665,7 @@
   function workspaceHeaderMarkup() {
     if (!curSurah) return '';
     return `<div class="workspace-hdr">
-      <div class="tb-name">${escHtml(curSurah.name)}</div>
+      <h1 class="tb-name">${escHtml(curSurah.name)}</h1>
       <div class="tb-meta">${escHtml(curSurah.englishName)} · ${curSurah.numberOfAyahs} آية · ${selected.size} ترجمات محددة</div>
     </div>`;
   }
@@ -762,6 +801,7 @@
       toast('اختر ترجمة واحدة على الأقل');
       return;
     }
+    normalizeRange(curSurah.numberOfAyahs);
     syncUrlState();
     stopAll();
     const ticket = ++loadTicket;
@@ -771,7 +811,7 @@
         <div class="loader"><div class="loader-ring"></div><div class="loader-txt">جاري تحميل الترجمات...</div></div>
       </div>`;
 
-    const keys = Array.from(selected);
+    const keys = Array.from(selected).slice(0, MAX_TRANSLATIONS);
     try {
       const payload = await getCachedJson(cache, {
         key: `translations:${curSurah.number}:${keys.slice().sort().join(',')}`,
@@ -788,7 +828,7 @@
           <div class="v-window-body">
             <div class="empty-title">تعذر تحميل الترجمات</div>
             <div class="empty-sub">${escHtml(err.message || err)}</div>
-            <button type="button" class="v-btn v-btn-primary" onclick="loadContent()">إعادة المحاولة</button>
+            <button type="button" class="v-btn v-btn-primary" data-action="retry-content">إعادة المحاولة</button>
           </div>
         </div>`;
     }
@@ -813,14 +853,40 @@
   window.setAutoPlay = setAutoPlay;
   window.setPlaybackSpeed = setPlaybackSpeed;
 
+  function bindStaticControls() {
+    document.getElementById('toggle-sb')?.addEventListener('click', () => toggleSB());
+    document.querySelector('.sb-close-btn')?.addEventListener('click', () => toggleSB());
+    document.getElementById('sb-backdrop')?.addEventListener('click', () => toggleSB(true));
+    document.getElementById('sb-q')?.addEventListener('input', (e) => filterSurahs(e.target.value));
+    document.getElementById('qbar-toggle')?.addEventListener('click', () => toggleQiraatBar());
+    document.querySelectorAll('.tab[data-tab]').forEach(b => {
+      b.addEventListener('click', () => switchTab(b.dataset.tab));
+    });
+    document.getElementById('tr-lang-filter')?.addEventListener('change', (e) => filterByLang(e.target.value));
+    const searchEl = document.getElementById('tr-search');
+    searchEl?.addEventListener('input', (e) => filterCatalog(e.target.value));
+    searchEl?.addEventListener('focus', () => openPicker(true));
+    document.getElementById('tr-clear-search')?.addEventListener('click', () => clearCatalogSearch());
+    document.getElementById('tr-audio-only')?.addEventListener('change', (e) => toggleAudioOnly(e.target.checked));
+    document.getElementById('tr-picker-toggle')?.addEventListener('click', () => togglePicker());
+    document.getElementById('tr-picker-close')?.addEventListener('click', () => openPicker(false));
+    document.getElementById('btn-go')?.addEventListener('click', () => loadContent());
+    document.getElementById('opt-autoplay')?.addEventListener('change', (e) => setAutoPlay(e.target.checked));
+    document.getElementById('opt-speed')?.addEventListener('change', (e) => setPlaybackSpeed(e.target.value));
+  }
+
   (async function boot() {
     initTheme();
     initResponsiveShell();
+    bindStaticControls();
     const params = new URLSearchParams(window.location.search);
     const keysParam = params.get('keys');
     if (keysParam) {
-      const keys = keysParam.split(',').map(s => s.trim()).filter(Boolean);
-      if (keys.length) selected = new Set(keys);
+      const keys = keysParam.split(',').map(s => s.trim()).filter(Boolean).slice(0, MAX_TRANSLATIONS);
+      if (keys.length) {
+        selected = new Set(keys);
+        hasUrlKeys = true;
+      }
     }
     const tabParam = params.get('tab');
     if (tabParam === 'compare' || tabParam === 'mushaf') {

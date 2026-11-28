@@ -3,6 +3,7 @@ import json
 import logging
 import re
 import sqlite3
+import threading
 
 import requests
 
@@ -63,6 +64,9 @@ def _kfgqpc_to_int(value) -> int | None:
     return None
 
 
+_kfgqpc_fetch_lock = threading.Lock()
+
+
 def _kfgqpc_get_rows(session: requests.Session, text_id: str) -> tuple[list | None, str | None]:
     url = KFGQPC_JSON_URLS.get(text_id)
     if not url:
@@ -74,20 +78,25 @@ def _kfgqpc_get_rows(session: requests.Session, text_id: str) -> tuple[list | No
     if isinstance(cached, list):
         return cached, None
 
-    try:
-        resp = session.get(url, timeout=REQUEST_TIMEOUT)
-        resp.raise_for_status()
-        payload = resp.json()
-    except requests.RequestException as exc:
-        return None, f'Network error: {exc}'
-    except ValueError as exc:
-        return None, f'Invalid JSON: {exc}'
+    with _kfgqpc_fetch_lock:
+        cached = cache.get(cache_key)
+        if isinstance(cached, list):
+            return cached, None
 
-    if not isinstance(payload, list):
-        return None, 'KFGQPC payload is not a list'
+        try:
+            resp = session.get(url, timeout=REQUEST_TIMEOUT)
+            resp.raise_for_status()
+            payload = resp.json()
+        except requests.RequestException as exc:
+            return None, f'Network error: {exc}'
+        except ValueError as exc:
+            return None, f'Invalid JSON: {exc}'
 
-    cache.set(cache_key, payload, expire=KFGQPC_CACHE_TTL_SEC)
-    return payload, None
+        if not isinstance(payload, list):
+            return None, 'KFGQPC payload is not a list'
+
+        cache.set(cache_key, payload, expire=KFGQPC_CACHE_TTL_SEC)
+        return payload, None
 
 
 def fetch_kfgqpc_ayahs(session: requests.Session, surah_id: int, text_id: str) -> tuple[dict[int, str], str | None]:
@@ -453,14 +462,17 @@ def _match_riwayat_in_note(note_text: str) -> list[str]:
     if ('الدوري' in norm or 'دوري' in norm) and 'douri' not in matched and 'douri_kisai' not in matched:
         matched.update(['douri', 'douri_kisai'])
 
-    # Remove specific "rawi of imam" phrases before matching whole-Imam patterns
+    # Remove specific "rawi of imam" and "disagreement (بخلف)" phrases before matching whole-Imam patterns
     group_norm = norm
     for phrase in (
         'الدوري عن ابي عمرو', 'دوري ابي عمرو',
         'الدوري عن الكسائي', 'دوري الكسائي',
-        'خلف عن حمزه', 'خلاد عن حمزه',
+        'خلف عن حمزه', 'خلاد عن حمزه', 'لخلف عن حمزه',
+        'خلف وخلاد', 'خلف و خلاد', 'خلاد وخلف', 'خلاد و خلف',
         'ابو الحارث عن الكسائي', 'ابي الحارث عن الكسائي',
         'اسحاق عن خلف', 'ادريس عن خلف',
+        'بخلف عنه', 'بخلف عنهم', 'بخلف له', 'بخلف فيها', 'بخلف في', 'بخلفه', 'بخلف',
+        'بلا خلف', 'من غير خلف', 'الخلف',
     ):
         group_norm = group_norm.replace(phrase, ' ')
 
@@ -484,7 +496,7 @@ def _match_riwayat_in_note(note_text: str) -> list[str]:
     for pats, keys in group_patterns:
         if any(p in group_norm for p in pats):
             matched.update(keys)
-    if re.search(r'(?:^|\s)العاشر(?:\s|$)', group_norm):
+    if re.search(r'(?:^|\s)العاشر(?:\s|$)', group_norm) or re.search(r'(?:^|\s)(?:و|ل)?خلف(?:\s|$)', group_norm):
         matched.update(['ishaq', 'idris'])
 
     return sorted(matched)

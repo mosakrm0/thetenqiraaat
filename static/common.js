@@ -78,10 +78,20 @@ function sleep(ms) {
 }
 
 function createCache(prefix) {
+  const MAX_MEM_ENTRIES = 30;
   const memCache = new Map();
 
   function _key(k) {
     return `${prefix}${k}`;
+  }
+
+  function _setMem(key, entry) {
+    if (memCache.has(key)) memCache.delete(key);
+    memCache.set(key, entry);
+    while (memCache.size > MAX_MEM_ENTRIES) {
+      const oldestKey = memCache.keys().next().value;
+      memCache.delete(oldestKey);
+    }
   }
 
   function _evictStorage() {
@@ -106,12 +116,16 @@ function createCache(prefix) {
         if (e.exp <= now) localStorage.removeItem(e.k);
         else valid.push(e);
       }
-      if (valid.length > 10) {
+      if (valid.length > 0) {
         valid.sort((a, b) => a.exp - b.exp);
-        const toRemove = Math.ceil(valid.length * 0.2);
-        for (let i = 0; i < toRemove; i++) localStorage.removeItem(valid[i].k);
+        const toRemove = Math.max(1, Math.ceil(valid.length * 0.25));
+        for (let i = 0; i < Math.min(toRemove, valid.length); i++) {
+          localStorage.removeItem(valid[i].k);
+        }
+        return true;
       }
     } catch {}
+    return false;
   }
 
   function read(key, { allowStale = false } = {}) {
@@ -127,7 +141,7 @@ function createCache(prefix) {
       if (!raw) return null;
       const parsed = JSON.parse(raw);
       if (parsed.exp > now) {
-        memCache.set(key, parsed);
+        _setMem(key, parsed);
         return { value: parsed.value, fresh: true };
       }
       if (allowStale) {
@@ -140,14 +154,15 @@ function createCache(prefix) {
 
   function write(key, value, ttlMs) {
     const entry = { exp: Date.now() + ttlMs, value };
-    memCache.set(key, entry);
-    try {
-      localStorage.setItem(_key(key), JSON.stringify(entry));
-    } catch {
-      _evictStorage();
+    _setMem(key, entry);
+    const serialized = JSON.stringify(entry);
+    for (let attempt = 0; attempt < 3; attempt++) {
       try {
-        localStorage.setItem(_key(key), JSON.stringify(entry));
-      } catch {}
+        localStorage.setItem(_key(key), serialized);
+        return;
+      } catch {
+        if (!_evictStorage()) break;
+      }
     }
   }
 
@@ -279,6 +294,32 @@ function initResponsiveShell() {
   });
 }
 
+function readInitialSurahs() {
+  if (Array.isArray(window.__INITIAL_SURAHS__) && window.__INITIAL_SURAHS__.length) {
+    return window.__INITIAL_SURAHS__;
+  }
+  const el = document.getElementById('initial-surahs');
+  if (!el) return null;
+  try {
+    const parsed = JSON.parse(el.textContent || 'null');
+    return Array.isArray(parsed) && parsed.length ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+document.addEventListener('click', (e) => {
+  if (e.target.closest('#theme-toggle, #landing-theme-toggle')) {
+    toggleTheme();
+  }
+});
+
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', initTheme);
+} else {
+  initTheme();
+}
+
   window.Common = {
     escHtml,
     escAttr,
@@ -293,6 +334,7 @@ function initResponsiveShell() {
     getCachedJson,
     normalizeAudioUrl,
     buildProxyAudioUrl,
+    readInitialSurahs,
     isMobileDrawer,
     syncSidebarUi,
     toggleSidebar,

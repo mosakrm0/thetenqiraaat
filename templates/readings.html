@@ -1,36 +1,25 @@
-<!DOCTYPE html>
-<html lang="ar" dir="rtl" data-theme="light">
-<head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-<title>مقارنة القراءات العشر القرآنية</title>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Amiri+Quran&family=Amiri:wght@400;700&family=Cairo:wght@400;700&family=JetBrains+Mono:wght@400;700&family=Silkscreen:wght@400;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/thetruetruth/quran-data-kfgqpc@main/css/kfgqpc.font.css" crossorigin="anonymous" referrerpolicy="no-referrer">
-<link rel="stylesheet" href="/static/style.css">
-</head>
-<body>
-<div class="sys-status-bar">
-  <span>النظام جاهز · القراءات العشر المتواترة · 114 سورة · 20 رواية</span>
-  <a href="/feedback" class="sys-status-link">تواصل واقتراحات</a>
-</div>
+{% extends "base.html" %}
+{% block title %}مقارنة القراءات العشر القرآنية{% endblock %}
+{% block extra_head %}
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/thetruetruth/quran-data-kfgqpc@281dbbe8eed1370daa5a023b6cd81655cbfd6473/css/kfgqpc.font.css" integrity="sha384-UpVc5ywVTx0S+oaRY9HhyldLkkb4dY27st5ZSRYo31tbsBfpAeWDHQAzLVqOusr5" crossorigin="anonymous" referrerpolicy="no-referrer">
+{% endblock %}
 
+{% block content %}
 <div id="app">
   <aside id="sidebar" aria-label="فهرس السور">
     <div class="sb-head">
       <div class="sb-head-top">
         <div class="logo-title">فهرس السور</div>
-        <button class="sb-close-btn v-btn" type="button" onclick="toggleSB()" aria-label="إغلاق القائمة">إغلاق</button>
+        <button class="sb-close-btn v-btn" type="button" aria-label="إغلاق القائمة">إغلاق</button>
       </div>
       <div class="logo-sub mono">114 SURAH · LOCAL INDEX</div>
       <div class="sb-search">
-        <input type="text" id="sb-q" placeholder="ابحث عن سورة..." oninput="filterSurahs(this.value)" aria-label="ابحث عن سورة">
+        <input type="text" id="sb-q" placeholder="ابحث عن سورة..." aria-label="ابحث عن سورة">
       </div>
     </div>
     <div id="surah-list">
       {% for s in surahs %}
-      <button type="button" class="s-item" onclick="pickSurah({{ s.number }})">
+      <button type="button" class="s-item" data-surah="{{ s.number }}">
         <span class="s-num">{{ s.number }}</span>
         <span class="s-name">{{ s.name }}</span>
         <span class="s-count">{{ s.numberOfAyahs }}</span>
@@ -38,48 +27,48 @@
       {% endfor %}
     </div>
   </aside>
-  <div id="sb-backdrop" class="sb-backdrop" onclick="toggleSB(true)" aria-hidden="true"></div>
+  <div id="sb-backdrop" class="sb-backdrop" aria-hidden="true"></div>
 
   <div id="main">
     <header id="topbar">
-      <button id="toggle-sb" class="v-btn" type="button" onclick="toggleSB()" aria-label="تبديل القائمة" aria-controls="sidebar" aria-expanded="true">القائمة</button>
+      <button id="toggle-sb" class="v-btn" type="button" aria-label="تبديل القائمة" aria-controls="sidebar" aria-expanded="true">القائمة</button>
       <div class="os-brand-mini">القراءات العشر</div>
       <nav class="tabs" aria-label="أوضاع العرض">
         <a class="tab" href="/">الرئيسية</a>
-        <button class="tab active" type="button" data-tab="mushaf" onclick="switchTab('mushaf')">صفحة المصحف</button>
-        <button class="tab" type="button" data-tab="compare" onclick="switchTab('compare')">مقارنة جانبية</button>
+        <button class="tab active" type="button" data-tab="mushaf">صفحة المصحف</button>
+        <button class="tab" type="button" data-tab="compare">مقارنة جانبية</button>
         <a class="tab" href="/translations">الترجمات</a>
         <a class="tab" href="/intro">فيديو تعريفي</a>
         <a class="tab" href="/feedback">تواصل</a>
       </nav>
-      <button id="theme-toggle" class="v-btn" type="button" onclick="toggleTheme()">النمط الداكن</button>
+      <button id="theme-toggle" class="v-btn" type="button">النمط الداكن</button>
     </header>
 
     <section id="qiraat-bar" aria-label="أدوات القراءات">
-      <button class="qbar-toggle v-btn" type="button" id="qbar-toggle" onclick="toggleQiraatBar()" aria-expanded="true">إخفاء الأدوات</button>
+      <button class="qbar-toggle v-btn" type="button" id="qbar-toggle" aria-expanded="true">إخفاء الأدوات</button>
       <div class="q-controls-row">
         <div class="q-presets">
-          <button type="button" class="preset-btn v-btn" onclick="applyPreset('kfgqpc')">الروايات الثماني الكاملة</button>
-          <button type="button" class="preset-btn v-btn" onclick="applyPreset('ten')">العشر الكبرى (رواية لكل إمام)</button>
-          <button type="button" class="preset-btn v-btn" onclick="applyPreset('clear')">مسح</button>
+          <button type="button" class="preset-btn v-btn" data-preset="kfgqpc">الروايات الثماني الكاملة</button>
+          <button type="button" class="preset-btn v-btn" data-preset="ten">العشر الكبرى (رواية لكل إمام)</button>
+          <button type="button" class="preset-btn v-btn" data-preset="clear">مسح</button>
         </div>
         <div class="range-wrap">
           <label for="r-start">من</label>
           <input type="number" class="r-input" id="r-start" min="1" step="1" value="1">
           <label for="r-end">إلى</label>
           <input type="number" class="r-input" id="r-end" min="1" step="1" placeholder="الكل">
-          <button class="btn-go v-btn v-btn-primary" type="button" onclick="loadContent()">عرض</button>
+          <button class="btn-go v-btn v-btn-primary" id="btn-go" type="button">عرض</button>
         </div>
         <div class="audio-opts-wrap">
           <label class="opt-toggle" title="إبراز الكلمات المختلفة عن حفص">
-            <input type="checkbox" id="opt-diff" checked onchange="toggleDiffHighlight(this.checked)">
+            <input type="checkbox" id="opt-diff" checked>
             <span>إبراز الفروق</span>
           </label>
           <label class="opt-toggle" title="تشغيل الآيات تلقائياً بالتتابع">
-            <input type="checkbox" id="opt-autoplay" onchange="setAutoPlay(this.checked)">
+            <input type="checkbox" id="opt-autoplay">
             <span>تشغيل متتابع</span>
           </label>
-          <select id="opt-speed" class="speed-select" onchange="setPlaybackSpeed(this.value)" aria-label="سرعة التشغيل">
+          <select id="opt-speed" class="speed-select" aria-label="سرعة التشغيل">
             <option value="0.75">0.75x</option>
             <option value="1" selected>1x</option>
             <option value="1.25">1.25x</option>
@@ -104,19 +93,23 @@
           <div class="empty-title">اختر سورة من القائمة الجانبية</div>
           <div class="empty-sub">ثم اضغط «عرض» لمشاهدة الآيات ومقارنة القراءات العشر.</div>
           <div class="quick-picks">
-            <button type="button" class="v-btn v-btn-primary" onclick="pickSurah(1)">سورة الفاتحة</button>
-            <button type="button" class="v-btn" onclick="pickSurah(2)">سورة البقرة</button>
-            <button type="button" class="v-btn" onclick="pickSurah(112)">سورة الإخلاص</button>
+            <button type="button" class="v-btn v-btn-primary" data-surah="1">سورة الفاتحة</button>
+            <button type="button" class="v-btn" data-surah="2">سورة البقرة</button>
+            <button type="button" class="v-btn" data-surah="112">سورة الإخلاص</button>
           </div>
         </div>
       </div>
     </main>
   </div>
 </div>
-<div id="toast" role="status" aria-live="polite"></div>
+{% endblock %}
 
-<script>window.__INITIAL_SURAHS__ = {{ surahs | tojson }};</script>
+{% block extra_body %}
+<div id="toast" role="status" aria-live="polite"></div>
+<script id="initial-surahs" type="application/json">{{ surahs | tojson }}</script>
+{% endblock %}
+
+{% block scripts %}
 <script src="/static/common.js"></script>
 <script src="/static/script.js"></script>
-</body>
-</html>
+{% endblock %}

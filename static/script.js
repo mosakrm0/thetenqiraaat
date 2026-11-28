@@ -14,6 +14,7 @@
   getCachedJson,
   normalizeAudioUrl,
   buildProxyAudioUrl,
+  readInitialSurahs,
   toggleSidebar,
   closeSidebarOnMobile,
   initResponsiveShell,
@@ -44,10 +45,29 @@ let autoPlayEnabled      = false;
 let playbackSpeed        = 1;
 let qfQiraatMeta         = { enabled: false, status: 'disabled' };
 
+function bindStaticControls() {
+  document.getElementById('toggle-sb')?.addEventListener('click', () => toggleSB());
+  document.querySelector('.sb-close-btn')?.addEventListener('click', () => toggleSB());
+  document.getElementById('sb-backdrop')?.addEventListener('click', () => toggleSB(true));
+  document.getElementById('sb-q')?.addEventListener('input', (e) => filterSurahs(e.target.value));
+  document.getElementById('qbar-toggle')?.addEventListener('click', () => toggleQiraatBar());
+  document.querySelectorAll('.tab[data-tab]').forEach(b => {
+    b.addEventListener('click', () => switchTab(b.dataset.tab));
+  });
+  document.querySelectorAll('.preset-btn[data-preset]').forEach(b => {
+    b.addEventListener('click', () => applyPreset(b.dataset.preset));
+  });
+  document.getElementById('btn-go')?.addEventListener('click', () => loadContent());
+  document.getElementById('opt-diff')?.addEventListener('change', (e) => toggleDiffHighlight(e.target.checked));
+  document.getElementById('opt-autoplay')?.addEventListener('change', (e) => setAutoPlay(e.target.checked));
+  document.getElementById('opt-speed')?.addEventListener('change', (e) => setPlaybackSpeed(e.target.value));
+}
+
 // ── boot ───────────────────────────────────────────────────────────────────────
 (async () => {
   initTheme();
   initResponsiveShell();
+  bindStaticControls();
   const params = new URLSearchParams(window.location.search);
   const qParam = params.get('q');
   if (qParam) {
@@ -158,6 +178,7 @@ function buildGroups() {
       if (selected.has(k)) selected.delete(k);
       else selected.add(k);
       btn.classList.toggle('on', selected.has(k));
+      if (curSurah) document.getElementById('btn-go')?.classList.add('is-dirty');
       syncUrlState();
     });
   });
@@ -185,8 +206,9 @@ function applyPreset(mode) {
 // ── surah list (SSR hydrated or local /api/surahs) ─────────────────────────────
 async function loadSurahs() {
   const el = document.getElementById('surah-list');
-  if (Array.isArray(window.__INITIAL_SURAHS__) && window.__INITIAL_SURAHS__.length) {
-    allSurahs = window.__INITIAL_SURAHS__;
+  const initial = readInitialSurahs();
+  if (initial) {
+    allSurahs = initial;
     renderList(allSurahs);
     return;
   }
@@ -198,7 +220,7 @@ async function loadSurahs() {
     if (el) {
       el.innerHTML = `<div class="loader">
         <div class="loader-txt">تعذّر تحميل فهرس السور</div>
-        <button type="button" class="v-btn" style="margin-top:8px" onclick="loadSurahs()">إعادة المحاولة</button>
+        <button type="button" class="v-btn" style="margin-top:8px" data-action="retry-surahs">إعادة المحاولة</button>
       </div>`;
     }
     toast('تعذّر تحميل السور');
@@ -209,7 +231,7 @@ function renderList(list) {
   const el = document.getElementById('surah-list');
   if (!el) return;
   el.innerHTML = list.length
-    ? list.map(s => `<button type="button" class="s-item${curSurah?.number === s.number ? ' active' : ''}" onclick="pickSurah(${s.number})">
+    ? list.map(s => `<button type="button" class="s-item${curSurah?.number === s.number ? ' active' : ''}" data-surah="${s.number}">
         <span class="s-num">${s.number}</span>
         <span class="s-name">${escHtml(s.name)}</span>
         <span class="s-count">${s.numberOfAyahs}</span>
@@ -293,7 +315,7 @@ function setPlaybackSpeed(val) {
 
   // ── Arabic word diff highlighting vs Hafs ───────────────────────────────────
   function _normDiffToken(word) {
-    return String(word || '')
+    let s = String(word || '')
       .normalize('NFC')
       .replace(/[\u06D6-\u06E0\u06E2-\u06EB\u06ED\u0640\u00A0\u200C\u200D٠-٩0-9۞۩]/g, '')
       .replace(/\u06E1/g, '\u0652')
@@ -301,9 +323,46 @@ function setPlaybackSpeed(val) {
       .replace(/\u08F1/g, '\u064C')
       .replace(/\u08F2/g, '\u064D')
       .replace(/ا[\u064E\u064F\u0650]?\u06EC/g, 'ا')
+      .replace(/[\u06EC\u065E\u0657]/g, '')
       .replace(/ٱ/g, 'ا')
+      .replace(/^ا([\u064E\u064F])/g, 'أ$1')
+      .replace(/^ا(\u0650)/g, 'إ$1')
       .replace(/([\u064B-\u0650\u0670])\u0651/g, '\u0651$1')
+      .replace(/اً/g, 'ًا')
       .trim();
+    if (s === 'لِلهِ') s = 'لِلَّهِ';
+    return s;
+  }
+
+  function _computeLcsMatchedIndices(qNormTokens, hNormTokens) {
+    const n = qNormTokens.length;
+    const m = hNormTokens.length;
+    const matched = new Set();
+    if (!n || !m) return matched;
+    const dp = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1));
+    for (let i = n - 1; i >= 0; i--) {
+      for (let j = m - 1; j >= 0; j--) {
+        if (qNormTokens[i] && qNormTokens[i] === hNormTokens[j]) {
+          dp[i][j] = dp[i + 1][j + 1] + 1;
+        } else {
+          dp[i][j] = dp[i + 1][j] >= dp[i][j + 1] ? dp[i + 1][j] : dp[i][j + 1];
+        }
+      }
+    }
+    let i = 0;
+    let j = 0;
+    while (i < n && j < m) {
+      if (qNormTokens[i] && qNormTokens[i] === hNormTokens[j]) {
+        matched.add(i);
+        i++;
+        j++;
+      } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+        i++;
+      } else {
+        j++;
+      }
+    }
+    return matched;
   }
 
   function _normVariantLookup(text) {
@@ -363,7 +422,6 @@ function setPlaybackSpeed(val) {
           for (let k = 0; k < hwParts.length; k++) occupied.add(i + k);
           usedVariants.add(vIdx);
           matchedSpans.set(i, { endIdx: i + hwParts.length - 1, vIdx, variant: v });
-          break;
         }
       }
     });
@@ -386,7 +444,11 @@ function setPlaybackSpeed(val) {
 
     const variantMap = _buildVariantTokenMap(tokens, variantsList);
     const hafsTokens = String(hafsText || '').split(/\s+/).filter(Boolean);
-    const hafsDiffSet = new Set(hafsTokens.map(_normDiffToken).filter(Boolean));
+    const qNormTokens = tokens.map(_normDiffToken);
+    const hNormTokens = hafsTokens.map(_normDiffToken);
+    const lcsMatched = (!isFallback && hafsText && qKey !== 'hafs')
+      ? _computeLcsMatchedIndices(qNormTokens, hNormTokens)
+      : null;
 
     const parts = [];
     for (let i = 0; i < tokens.length; i++) {
@@ -408,12 +470,9 @@ function setPlaybackSpeed(val) {
       }
 
       const tok = tokens[i];
-      if (!isFallback && hafsText && qKey !== 'hafs') {
-        const norm = _normDiffToken(tok);
-        if (norm && !hafsDiffSet.has(norm)) {
-          parts.push(`<span class="diff-word">${escHtml(tok)}</span>`);
-          continue;
-        }
+      if (lcsMatched && qNormTokens[i] && !lcsMatched.has(i)) {
+        parts.push(`<span class="diff-word">${escHtml(tok)}</span>`);
+        continue;
       }
       parts.push(escHtml(tok));
     }
@@ -518,7 +577,7 @@ async function onReciterChange(qKey, newReciterId) {
   const rTicket = (reciterTickets[qKey] = (reciterTickets[qKey] || 0) + 1);
   selectedReciters[qKey] = newReciterId;
   stopAll();
-  const chosen = QIRAAT.filter(q => selected.has(q.key));
+  const chosen = window._lastRenderArgs?.chosen || QIRAAT.filter(q => selected.has(q.key));
   const res = await fetchBackendAudioMap(qKey, curSurah.number, newReciterId);
   if (rTicket !== reciterTickets[qKey]) return;
   const existingReciters = resolvedAudioSources[qKey]?.reciters || [];
@@ -549,8 +608,8 @@ async function onReciterChange(qKey, newReciterId) {
   const start = Math.trunc(Number(document.getElementById('r-start').value)) || 1;
   const end = Math.trunc(Number(document.getElementById('r-end').value)) || curSurah.numberOfAyahs;
   if (window._lastRenderArgs) {
-    const { textData, fallbackFlags, fetchMeta, variantsMap, countNotesMap, hasQfMap } = window._lastRenderArgs;
-    renderCurrentView(chosen, textData, start, end, resolvedAudioSources, fallbackFlags, fetchMeta, variantsMap, countNotesMap, hasQfMap);
+    const { textData } = window._lastRenderArgs;
+    hydrateAudioSlots(chosen, textData, start, end, resolvedAudioSources);
   }
 }
 
@@ -559,7 +618,7 @@ function workspaceHeaderMarkup() {
   if (!curSurah) return '';
   const rev = curSurah.revelationType === 'Meccan' ? 'مكية' : 'مدنية';
   return `<div class="workspace-hdr">
-    <div class="tb-name">${escHtml(curSurah.name)}</div>
+    <h1 class="tb-name">${escHtml(curSurah.name)}</h1>
     <div class="tb-meta">${escHtml(curSurah.englishName)} · ${rev} · ${curSurah.numberOfAyahs} آية · ${selected.size} روايات محددة</div>
   </div>`;
 }
@@ -669,9 +728,9 @@ function buildQiraatLabel(q, audio, textState, hasQfVariants = false) {
   return `<div class="qc-label">
     <span class="qc-dot" style="background:${escAttr(q.color || '#888')}"></span>
     <span class="qc-name">${escHtml(q.displayName || q.rawiName || q.key)}</span>
-    <span class="qc-reciter">${escHtml(audio?.reciter || '')}</span>
+    <span class="qc-reciter" data-qkey="${escAttr(q.key)}">${escHtml(audio?.reciter || '')}</span>
     ${textTierBadge(q, textState, hasQfVariants)}
-    ${timedBadge}
+    <span class="timed-badge-slot" data-qkey="${escAttr(q.key)}">${timedBadge}</span>
   </div>`;
 }
 
@@ -693,6 +752,7 @@ async function loadContent() {
   endEl.value = String(end);
 
   syncUrlState();
+  document.getElementById('btn-go')?.classList.remove('is-dirty');
   stopAll();
   document.getElementById('content').innerHTML = `${workspaceHeaderMarkup()}
     <div class="v-window" style="max-width:520px;margin:0 auto">
@@ -734,7 +794,7 @@ async function loadContent() {
         <div class="v-titlebar"><span>خطأ في الاتصال</span><span class="mono">ERR</span></div>
         <div class="v-window-body">
           <div class="empty-title">تعذّر تحميل النص من الخادم</div>
-          <button type="button" class="v-btn v-btn-primary" onclick="loadContent()">إعادة المحاولة</button>
+          <button type="button" class="v-btn v-btn-primary" data-action="retry-content">إعادة المحاولة</button>
         </div>
       </div>`;
     toast('تعذّر تحميل النص من الخادم');
@@ -742,20 +802,75 @@ async function loadContent() {
   }
 
   if (ticket !== loadTicket) return;
-  window._lastRenderArgs = { textData, fallbackFlags, fetchMeta, variantsMap, countNotesMap, hasQfMap };
+  window._lastRenderArgs = { chosen, textData, fallbackFlags, fetchMeta, variantsMap, countNotesMap, hasQfMap };
   renderCurrentView(chosen, textData, start, end, buildDefaultAudioSources(chosen), fallbackFlags, fetchMeta, variantsMap, countNotesMap, hasQfMap);
 
   resolveAudioSources(chosen, curSurah.number)
     .then(sources => {
       if (ticket !== loadTicket) return;
       resolvedAudioSources = sources;
-      renderCurrentView(chosen, textData, start, end, sources, fallbackFlags, fetchMeta, variantsMap, countNotesMap, hasQfMap);
+      hydrateAudioSlots(chosen, textData, start, end, sources);
     })
     .catch(err => {
       if (ticket !== loadTicket) return;
       console.warn('Audio hydration failed:', err);
       toast('تعذّر تجهيز بعض مصادر الصوت');
     });
+}
+
+function hydrateAudioSlots(chosen, textData, start, end, audioSources) {
+  const suraSlot = document.getElementById('sura-audio-slot');
+  if (suraSlot) {
+    const surahModeQiraat = chosen.filter(q => audioSources[q.key]?.mode === 'surah');
+    if (surahModeQiraat.length) {
+      suraSlot.innerHTML = `<div class="sura-audio-list">${surahModeQiraat.map(q => {
+        const audio = audioSources[q.key];
+        return `<div class="sura-audio-item">
+          <span class="sa-label">${escHtml(q.displayName || q.rawiName)} (${escHtml(audio.reciter)}):</span>
+          ${buildReciterSelectMarkup(q, audio)}
+          ${playerHTML(`sura_${q.key}_${curSurah.number}`, audio.url, q.key, 0)}
+        </div>`;
+      }).join('')}</div>`;
+    } else {
+      suraSlot.innerHTML = '';
+    }
+  }
+
+  chosen.forEach(q => {
+    const audio = audioSources[q.key] || { mode: 'none', reciter: q.rawiName };
+    document.querySelectorAll(`.qc-reciter[data-qkey="${q.key}"]`).forEach(el => {
+      el.textContent = audio.reciter || '';
+    });
+    document.querySelectorAll(`.cmp-head-sub[data-qkey="${q.key}"]`).forEach(el => {
+      el.textContent = audio.reciter || '';
+    });
+    document.querySelectorAll(`.timed-badge-slot[data-qkey="${q.key}"]`).forEach(el => {
+      el.innerHTML = audio.mode === 'timed-surah'
+        ? '<span class="tier-badge tier-timed" title="مقطع آية بآية من ملف السورة عبر توقيت الآيات">موقّت</span>'
+        : '';
+    });
+    document.querySelectorAll(`.reciter-slot[data-qkey="${q.key}"]`).forEach(el => {
+      el.innerHTML = buildReciterSelectMarkup(q, audio);
+    });
+    document.querySelectorAll(`.cmp-head-audio[data-qkey="${q.key}"]`).forEach(el => {
+      el.innerHTML = audio.mode === 'surah'
+        ? `<div style="margin-top:8px">${playerHTML(`cmp_sura_${q.key}_${curSurah.number}`, audio.url, q.key, 0)}</div>`
+        : '';
+    });
+
+    for (let i = start; i <= end; i++) {
+      const idx = i - 1;
+      const ayahObj = textData[q.key]?.[idx] || {};
+      const audioAyah = ayahObj.audio_ayah === undefined ? i : ayahObj.audio_ayah;
+      const extraAyah = ayahObj.audio_ayah_extra || null;
+      const prefix = activeTab === 'mushaf' ? 'm' : 'c';
+      const pid = `${prefix}_${q.key}_${curSurah.number}_${i}`;
+      const slot = document.querySelector(`.qa-audio-slot[data-pid="${pid}"]`);
+      if (slot) {
+        slot.innerHTML = buildAudioMarkup(audio, pid, q.key, audioAyah, extraAyah, i);
+      }
+    }
+  });
 }
 
 function renderCurrentView(chosen, textData, start, end, audioSources, fallbackFlags, fetchMeta, variantsMap, countNotesMap, hasQfMap = {}) {
@@ -779,6 +894,7 @@ function renderMushaf(chosen, textData, start, end, audioSources, fallbackFlags,
     </div>`;
 
   const surahModeQiraat = chosen.filter(q => audioSources[q.key]?.mode === 'surah');
+  h += `<div id="sura-audio-slot">`;
   if (surahModeQiraat.length) {
     h += `<div class="sura-audio-list">`;
     surahModeQiraat.forEach(q => {
@@ -791,6 +907,7 @@ function renderMushaf(chosen, textData, start, end, audioSources, fallbackFlags,
     });
     h += `</div>`;
   }
+  h += `</div>`;
   h += `<div class="mushaf-body">`;
 
   for (let i = start; i <= end; i++) {
@@ -817,11 +934,11 @@ function renderMushaf(chosen, textData, start, end, audioSources, fallbackFlags,
 
       h += `<div class="q-card${isFallback ? ' is-fallback' : ''}">
         ${buildQiraatLabel(q, audio, textState, Boolean(hasQfMap[q.key]))}
-        ${buildReciterSelectMarkup(q, audio)}
+        <div class="reciter-slot" data-qkey="${escAttr(q.key)}">${buildReciterSelectMarkup(q, audio)}</div>
         ${buildCountNotesMarkup(cNotes)}
         <div class="qc-text" style="font-family:${escAttr(qFont)}">${skipDiff ? escHtml(txt) : renderAyahTextWithDiff(txt, hafsTxt, q.key, vList, isFallback, i)}</div>
         ${buildVariantsMarkup(vList, q.key, i)}
-        ${buildAudioMarkup(audio, pid, q.key, audioAyah, extraAyah, i)}
+        <div class="qa-audio-slot" data-pid="${escAttr(pid)}">${buildAudioMarkup(audio, pid, q.key, audioAyah, extraAyah, i)}</div>
       </div>`;
     });
 
@@ -850,9 +967,9 @@ function renderCompare(chosen, textData, start, end, audioSources, fallbackFlags
           ${escHtml(q.displayName || q.rawiName)}
           ${textTierBadge(q, textState, Boolean(hasQfMap[q.key]))}
         </div>
-        <div class="cmp-head-sub">${escHtml(audio.reciter || '')}</div>
-        ${buildReciterSelectMarkup(q, audio)}
-        ${headAudio ? `<div style="margin-top:8px">${headAudio}</div>` : ''}
+        <div class="cmp-head-sub" data-qkey="${escAttr(q.key)}">${escHtml(audio.reciter || '')}</div>
+        <div class="reciter-slot" data-qkey="${escAttr(q.key)}">${buildReciterSelectMarkup(q, audio)}</div>
+        <div class="cmp-head-audio" data-qkey="${escAttr(q.key)}">${headAudio ? `<div style="margin-top:8px">${headAudio}</div>` : ''}</div>
       </div>
       <div class="cmp-body">`;
 
@@ -874,7 +991,7 @@ function renderCompare(chosen, textData, start, end, audioSources, fallbackFlags
           ${buildCountNotesMarkup(cNotes)}
           <div class="cmp-text" style="font-family:${escAttr(qFont)}">${skipDiff ? escHtml(txt) : renderAyahTextWithDiff(txt, hafsTxt, q.key, vList, isFallback, i)}</div>
           ${buildVariantsMarkup(vList, q.key, i)}
-          ${buildAudioMarkup(audio, pid, q.key, audioAyah, extraAyah, i)}
+          <div class="qa-audio-slot" data-pid="${escAttr(pid)}">${buildAudioMarkup(audio, pid, q.key, audioAyah, extraAyah, i)}</div>
         </div>
       </div>`;
     }
@@ -941,6 +1058,20 @@ document.addEventListener('keydown', (e) => {
   if (handled) e.preventDefault();
 });
 document.addEventListener('click', (e) => {
+  const surahBtn = e.target.closest('[data-surah]');
+  if (surahBtn) {
+    const n = Number(surahBtn.dataset.surah);
+    if (n >= 1 && n <= 114) pickSurah(n);
+    return;
+  }
+
+  const actionEl = e.target.closest('[data-action]');
+  if (actionEl) {
+    const act = actionEl.dataset.action;
+    if (act === 'retry-surahs') { loadSurahs(); return; }
+    if (act === 'retry-content') { loadContent(); return; }
+  }
+
   const btn = e.target.closest('.play-btn');
   if (btn) {
     e.stopPropagation();
@@ -1216,6 +1347,16 @@ async function togglePlay(pid, rawUrl, { startMs = null, endMs = null, qKey = ''
           return;
         }
       }
+      if (a._playingExtra) {
+        a._playingExtra = false;
+        a._proxied = false;
+        const mainUrl = normalizeAudioUrl(rawUrl);
+        if (mainUrl) {
+          a._origUrl = mainUrl;
+          a.src = mainUrl;
+          a._srcSet = true;
+        }
+      }
       toast('ملف الصوت غير متاح أو هناك مشكلة في الاتصال');
       setState(pid, 'idle');
     });
@@ -1253,6 +1394,7 @@ async function togglePlay(pid, rawUrl, { startMs = null, endMs = null, qKey = ''
     }
     a.play().then(() => setState(pid, 'playing')).catch(err => {
       console.error('Audio play error:', err);
+      if (!a._proxied && buildProxyAudioUrl(a._origUrl)) return;
       setState(pid, 'idle');
       toast('تعذّر تشغيل الصوت');
     });

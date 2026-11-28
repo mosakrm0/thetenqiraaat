@@ -1,18 +1,26 @@
 import atexit
 import ipaddress
 import json
+import logging
 import re
 import sqlite3
 import threading
 import time
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
-from config import ALLOWED_AUDIO_HOSTS, CACHE_DIR, REQUEST_RETRIES
+from config import (
+    ALLOWED_AUDIO_HOSTS,
+    CACHE_DIR,
+    REQUEST_RETRIES,
+    SAFE_CACHE_MAX_ENTRIES,
+)
+
+logger = logging.getLogger(__name__)
 
 _INT_DICT_TAG = '__int_dict__'
 
@@ -48,12 +56,14 @@ def _decode_cache_value(value):
 
 
 class SafeDiskCache:
-    """SQLite + JSON disk cache with TTL support and no pickle deserialization."""
+    """SQLite + JSON disk cache with TTL support, bounded size, and no pickle deserialization."""
 
-    def __init__(self, directory: Path | str):
+    def __init__(self, directory: Path | str, max_entries: int = SAFE_CACHE_MAX_ENTRIES):
         cache_dir = Path(directory)
         cache_dir.mkdir(parents=True, exist_ok=True)
         self._db_path = cache_dir / 'safe_cache.db'
+        self._max_entries = max(1, int(max_entries))
+        self._writes_since_prune = 0
         self._lock = threading.Lock()
         self._closed = False
         self._conn = sqlite3.connect(str(self._db_path), timeout=5.0, check_same_thread=False)
@@ -66,6 +76,9 @@ class SafeDiskCache:
                 value      TEXT NOT NULL,
                 expires_at REAL
             )'''
+        )
+        self._conn.execute(
+            'CREATE INDEX IF NOT EXISTS idx_cache_expires_at ON cache_entries(expires_at)'
         )
         self._conn.commit()
 
@@ -89,18 +102,46 @@ class SafeDiskCache:
             except (sqlite3.Error, TypeError, ValueError):
                 return default
 
+    def _prune_locked(self) -> None:
+        now = time.time()
+        self._conn.execute(
+            'DELETE FROM cache_entries WHERE expires_at IS NOT NULL AND expires_at <= ?',
+            (now,),
+        )
+        cnt = self._conn.execute('SELECT COUNT(*) FROM cache_entries').fetchone()[0]
+        if cnt > self._max_entries:
+            excess = cnt - self._max_entries
+            self._conn.execute(
+                '''DELETE FROM cache_entries WHERE rowid IN (
+                    SELECT rowid FROM cache_entries ORDER BY rowid ASC LIMIT ?
+                )''',
+                (excess,),
+            )
+
     def set(self, key: str, value, expire: float | None = None) -> bool:
         expires_at = (time.time() + float(expire)) if expire is not None else None
-        encoded = json.dumps(_encode_cache_value(value), ensure_ascii=False, separators=(',', ':'))
+        try:
+            encoded = json.dumps(_encode_cache_value(value), ensure_ascii=False, separators=(',', ':'))
+        except (TypeError, ValueError) as exc:
+            logger.warning('Cache serialization failed for %s: %s', key, exc)
+            return False
         with self._lock:
             if self._closed:
                 return False
-            self._conn.execute(
-                'INSERT OR REPLACE INTO cache_entries (key, value, expires_at) VALUES (?, ?, ?)',
-                (key, encoded, expires_at),
-            )
-            self._conn.commit()
-            return True
+            try:
+                self._conn.execute(
+                    'INSERT OR REPLACE INTO cache_entries (key, value, expires_at) VALUES (?, ?, ?)',
+                    (key, encoded, expires_at),
+                )
+                self._writes_since_prune += 1
+                if self._writes_since_prune >= 50 or self._max_entries <= 200:
+                    self._writes_since_prune = 0
+                    self._prune_locked()
+                self._conn.commit()
+                return True
+            except (sqlite3.Error, OSError) as exc:
+                logger.warning('Cache write failed for %s: %s', key, exc)
+                return False
 
     def close(self) -> None:
         with self._lock:
@@ -154,8 +195,14 @@ def is_allowed_audio_url(url: str) -> bool:
         return False
     if port not in (None, 443):
         return False
-    if '..' in (parsed.path or '').split('/'):
+    raw_path = parsed.path or ''
+    decoded = unquote(unquote(raw_path))
+    if '\\' in raw_path or '\\' in decoded:
         return False
+    for p in (raw_path, decoded):
+        for seg in p.split('/'):
+            if seg == '..' or seg.startswith('..;') or '..' in seg.split(';'):
+                return False
     host = (parsed.hostname or '').lower().strip('.')
     if not host:
         return False
