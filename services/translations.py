@@ -8,6 +8,7 @@ import requests
 from config import (
     ALQURAN_TRANSLATIONS_URL,
     FAWAZ_EDITIONS_URL,
+    KFGQPC_FONT_FAMILIES,
     REQUEST_TIMEOUT,
     TRANSLATIONS_CACHE_TTL_SEC,
 )
@@ -18,6 +19,7 @@ from services.audio import (
     everyayah_get_recitations_payload,
 )
 from services.http_client import get_cache, get_http_session
+from services.qiraat import fetch_kfgqpc_ayahs
 
 logger = logging.getLogger(__name__)
 _SAFE_EDITION_RE = re.compile(r'^[a-zA-Z0-9._-]+$')
@@ -322,19 +324,20 @@ def unified_translations_catalog() -> list[dict]:
     whose language has an EveryAyah audio track with `has_audio: True`.
     """
     cache = get_cache()
-    cached_catalog = cache.get('unified_translations_catalog_v1')
+    cached_catalog = cache.get('unified_translations_catalog_v2')
     if isinstance(cached_catalog, list) and cached_catalog:
         return cached_catalog
 
     catalog: list[dict] = [{
         'key':             'hafs_ar_text',
-        'source':          'alquran',
-        'edition':         'quran-uthmani',
-        'name':            'العربية - حفص (نص)',
-        'englishName':     'Arabic Hafs (Text)',
+        'source':          'kfgqpc',
+        'edition':         'hafs',
+        'name':            'العربية - حفص (مصحف مجمع الملك فهد)',
+        'englishName':     'Arabic Hafs (KFGQPC Mushaf)',
         'language':        'ar',
         'direction':       'rtl',
         'mode':            'ayah-text',
+        'font_family':     KFGQPC_FONT_FAMILIES['hafs'],
         'audio_subfolder': 'Alafasy_128kbps',
         'has_audio':       True,
     }]
@@ -421,7 +424,7 @@ def unified_translations_catalog() -> list[dict]:
         ),
     )
     if len(catalog) > 1:
-        cache.set('unified_translations_catalog_v1', catalog, expire=TRANSLATIONS_CACHE_TTL_SEC)
+        cache.set('unified_translations_catalog_v2', catalog, expire=TRANSLATIONS_CACHE_TTL_SEC)
     return catalog
 
 
@@ -479,6 +482,8 @@ def fetch_translations_for_surah(surah_id: int, req_keys: list[str]) -> tuple[di
             ayahs = _fetch_local_hafs_ayahs(surah_id)
             err = None
             if not ayahs:
+                ayahs, err = fetch_kfgqpc_ayahs(get_http_session(), surah_id, 'hafs')
+            if not ayahs:
                 ayahs, err = fetch_alquran_edition_ayahs(surah_id, 'quran-uthmani')
         elif source == 'alquran':
             ayahs, err = fetch_alquran_edition_ayahs(surah_id, str(meta.get('edition') or ''))
@@ -521,6 +526,7 @@ def fetch_translations_for_surah(surah_id: int, req_keys: list[str]) -> tuple[di
             'source':         source,
             'language':       meta.get('language', ''),
             'direction':      meta.get('direction', 'ltr'),
+            **({'font_family': meta.get('font_family')} if meta.get('font_family') else {}),
             'has_audio':      bool(ayah_audio_map),
             'ayah_audio_map': ayah_audio_map,
             'fetch_status':   'fetched',

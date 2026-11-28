@@ -102,7 +102,8 @@ def load_kfgqpc_by_surah(session, text_id, mem_cache: dict) -> dict[int, dict[in
     for row in data:
         if not isinstance(row, dict):
             continue
-        sura_no = _to_int(row.get('sura_no'))
+        raw_sura = row.get('sura_no') if row.get('sura_no') is not None else row.get('sora')
+        sura_no = _to_int(raw_sura)
         verse = _to_int(row.get('aya_no'))
         text = row.get('aya_text')
         if isinstance(sura_no, int) and isinstance(verse, int) and isinstance(text, str) and text:
@@ -126,7 +127,7 @@ def fetch_qiraa_ayahs(session, surah, qiraa, kfgqpc_cache: dict):
     return fetch_alquran(session, surah, qiraa['textId'])
 
 
-def seed(start_surah=1, end_surah=114, pause=0.1, qiraa_filter: set[str] | None = None):
+def seed(start_surah=1, end_surah=114, pause=0.1, qiraa_filter: set[str] | None = None, force: bool = False):
     kfgqpc_cache: dict = {}
     with sqlite3.connect(str(DB_PATH)) as conn:
         c = conn.cursor()
@@ -140,9 +141,10 @@ def seed(start_surah=1, end_surah=114, pause=0.1, qiraa_filter: set[str] | None 
                     continue
                 logger.info('Fetching %s (textId=%s, fallback=%s) ...', q['key'], q['textId'], q['fallback'])
                 for surah in range(start_surah, end_surah + 1):
-                    c.execute('SELECT COUNT(*) FROM ayahs WHERE surah = ? AND qiraa = ?', (surah, q['key']))
-                    if c.fetchone()[0] > 0:
-                        continue
+                    if not force:
+                        c.execute('SELECT COUNT(*) FROM ayahs WHERE surah = ? AND qiraa = ?', (surah, q['key']))
+                        if c.fetchone()[0] > 0:
+                            continue
 
                     try:
                         ayah_map = fetch_qiraa_ayahs(session, surah, q, kfgqpc_cache)
@@ -157,6 +159,8 @@ def seed(start_surah=1, end_surah=114, pause=0.1, qiraa_filter: set[str] | None 
                         logger.warning('No ayahs for %s surah %s', q['key'], surah)
                         continue
 
+                    if force:
+                        c.execute('DELETE FROM ayahs WHERE surah = ? AND qiraa = ?', (surah, q['key']))
                     before = conn.total_changes
                     c.executemany(
                         'INSERT OR IGNORE INTO ayahs (surah, ayah, qiraa, text) VALUES (?, ?, ?, ?)',
@@ -178,6 +182,7 @@ def parse_args():
     parser.add_argument('--end-surah',   type=int, default=114)
     parser.add_argument('--pause',       type=float, default=0.1)
     parser.add_argument('--qiraat',      type=str, default='', help='Comma-separated qiraa keys to seed')
+    parser.add_argument('--force',       action='store_true', help='Overwrite existing ayah rows for the selected qiraat')
     parser.add_argument('--seed-variants', action='store_true', help='Re-import local variants & count notes JSONs')
     parser.add_argument('--sync-ayah-map', action='store_true', help='Sync quranpedia/qiraat-ayah-map from GitHub')
     parser.add_argument('--sync-qiraat-notes', action='store_true', help='Sync 604-page Ten-Qiraat Farsh/Usul notes from GitHub')
@@ -212,4 +217,4 @@ if __name__ == '__main__':
             start, end = end, start
 
         q_filter = {x.strip() for x in args.qiraat.split(',') if x.strip()} or None
-        seed(start_surah=start, end_surah=end, pause=max(0.0, args.pause), qiraa_filter=q_filter)
+        seed(start_surah=start, end_surah=end, pause=max(0.0, args.pause), qiraa_filter=q_filter, force=args.force)

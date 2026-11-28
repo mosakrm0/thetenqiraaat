@@ -9,7 +9,7 @@ A Flask + vanilla JS web application with a **Vintage 90s Desktop OS** UI (`#008
 
 ### Ten Qiraat Comparison (`/readings`)
 - **All 20 Riwayat across the 10 Imams:**
-  - **8 full digital Mushafs (all 114 surahs pre-seeded in `quran.db`):** Hafs (`quran-uthmani`) plus 7 KFGQPC editions (`warsh`, `qaloon`, `bazzi`, `qumbul`, `douri`, `susi`, `shouba`) with dedicated KFGQPC Uthmanic fonts (`warsh10`, `qaloon10`, `bazzi7`, `qumbul7`, `doori9`, `soosi9`, `shouba8`).
+  - **8 full digital Mushafs (all 114 surahs pre-seeded in `quran.db`):** All 8 KFGQPC editions (`hafs`, `warsh`, `qaloon`, `bazzi`, `qumbul`, `douri`, `susi`, `shouba`) with dedicated KFGQPC Uthmanic fonts (`hafs18`, `warsh10`, `qaloon10`, `bazzi7`, `qumbul7`, `doori9`, `soosi9`, `shouba8`).
   - **12 annotated riwayat** (`hisham`, `ibn_dhakwan`, `khalaf_hamzah`, `khallad`, `harith`, `douri_kisai`, `wardan`, `ibn_jammaz`, `ruways`, `rawh`, `ishaq`, `idris`) displaying Hafs baseline text alongside **20,000+** per-ayah *Farsh* and *Usul* annotations (`qiraat_variants`) and **710** canonical ayah-counting boundary notes (`ayah_count_notes`).
 - **4-Tier Ayah-by-Ayah Audio Resolver (`/api/audio/surah-map` & `/api/audio/reciters`):**
   1. Per-ayah MP3s across **all 20 riwayat** via Quranpedia (`files.quranpedia.net`), EveryAyah (`recitations.js`), and QuranCDN/QDC public API.

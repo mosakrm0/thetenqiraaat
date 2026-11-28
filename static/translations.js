@@ -18,7 +18,7 @@
     initResponsiveShell,
   } = window.Common;
 
-  const cache = createCache('translations-cache-v3:');
+  const cache = createCache('translations-cache-v4:');
 
   let allSurahs       = [];
   let curSurah        = null;
@@ -552,7 +552,7 @@
     const wrap = document.getElementById('tr-chips');
     try {
       const d = await getCachedJson(cache, {
-        key: 'translations-catalog-v3',
+        key: 'translations-catalog-v4',
         url: '/api/translations/catalog',
         ttlMs: 1000 * 60 * 60 * 12,
         retries: 1,
@@ -668,11 +668,12 @@
     }
     const txt = entry.ayahs?.[ayah - 1]?.text || '(النص غير متاح)';
     const dir = (entry.direction || 'ltr').toLowerCase() === 'rtl' ? 'rtl' : 'ltr';
+    const fontAttr = entry.font_family ? ` style="font-family:${escAttr(entry.font_family)}"` : '';
     const audioUrl = entry.ayah_audio_map ? entry.ayah_audio_map[ayah] : null;
     const pid = `m_${(entry.key || entry.language || 'x').replace(/[^a-zA-Z0-9_]/g, '_')}_${ayah}`;
     return `<div class="q-card">
       <div class="qc-label"><span class="qc-name">${escHtml(entryLabel(entry))}</span></div>
-      <div class="qc-text" dir="${dir}">${escHtml(txt)}</div>
+      <div class="qc-text" dir="${dir}"${fontAttr}>${escHtml(txt)}</div>
       <div>${playerHTML(pid, audioUrl, entry.key || '', ayah)}</div>
     </div>`;
   }
@@ -711,12 +712,13 @@
         for (let ayah = start; ayah <= end; ayah++) {
           const txt = entry.ayahs?.[ayah - 1]?.text || '(النص غير متاح)';
           const dir = (entry.direction || 'ltr').toLowerCase() === 'rtl' ? 'rtl' : 'ltr';
+          const fontAttr = entry.font_family ? ` style="font-family:${escAttr(entry.font_family)}"` : '';
           const audioUrl = entry.ayah_audio_map ? entry.ayah_audio_map[ayah] : null;
           const pid = `c_${(entry.key || entry.language || 'x').replace(/[^a-zA-Z0-9_]/g, '_')}_${ayah}`;
           html += `<div class="cmp-ayah">
             <div class="cmp-num">${ayah}</div>
             <div style="flex:1;min-width:0">
-              <div class="cmp-text" dir="${dir}">${escHtml(txt)}</div>
+              <div class="cmp-text" dir="${dir}"${fontAttr}>${escHtml(txt)}</div>
               <div style="margin-top:6px">${playerHTML(pid, audioUrl, entry.key || '', ayah)}</div>
             </div>
           </div>`;

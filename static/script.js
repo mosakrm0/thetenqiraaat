@@ -23,7 +23,7 @@ const SURAH_LIST_TTL = 1000 * 60 * 60 * 24;
 const EDITION_TTL    = 1000 * 60 * 60 * 6;
 const AUDIO_MAP_TTL  = 1000 * 60 * 60 * 6;
 
-const cache          = createCache('qiraat-cache-v4:');
+const cache          = createCache('qiraat-cache-v5:');
 const audioMapCache  = new Map();
 const recitersCache  = new Map();
 
@@ -79,7 +79,7 @@ let playbackSpeed        = 1;
 async function loadQiraat() {
   try {
     const [qList, iList] = await Promise.all([
-      getCachedJson(cache, { key: 'qiraat-list-v2', url: '/api/qiraat', ttlMs: 1000 * 60 * 60 * 24 }),
+      getCachedJson(cache, { key: 'qiraat-list-v3', url: '/api/qiraat', ttlMs: 1000 * 60 * 60 * 24 }),
       getCachedJson(cache, { key: 'imams-list-v1', url: '/api/imams', ttlMs: 1000 * 60 * 60 * 24 }).catch(() => []),
     ]);
     QIRAAT = Array.isArray(qList) ? qList : [];
@@ -475,7 +475,7 @@ function textTierBadge(q, textState) {
     return '<span class="fallback-badge" style="background:var(--bevel-mid);color:#fff">النص غير متاح</span>';
   }
   if (q.textTier === 'kfgqpc_full') {
-    return '<span class="tier-badge tier-full" title="نص عثماني مخصص من مجمع الملك فهد">مجمع الملك فهد</span>';
+    return '<span class="tier-badge tier-full" title="نص عثماني مخصص من مصحف مجمع الملك فهد">مصحف مجمع الملك فهد</span>';
   }
   if (q.textTier === 'annotated_hafs' || q.fallback) {
     return '<span class="fallback-badge" title="يعرض نص حفص مع بيان أوجه القراءة المتوفرة">نص حفص + الأوجه</span>';
@@ -656,7 +656,7 @@ function renderMushaf(chosen, textData, start, end, audioSources, fallbackFlags,
 
   let h = `${workspaceHeaderMarkup()}<div class="mushaf-page">
     <div class="mushaf-hdr">
-      ${showB && !isF ? '<span class="basmala">بِسْمِ ٱللَّهِ ٱلرَّحْمَـٰنِ ٱلرَّحِيمِ</span>' : ''}
+      ${showB && !isF ? '<span class="basmala" style="font-family:\'hafs18\',\'Amiri Quran\',\'Amiri\',serif">بِسۡمِ ٱللَّهِ ٱلرَّحۡمَٰنِ ٱلرَّحِيمِ</span>' : ''}
       <div class="mushaf-sname">${escHtml(curSurah.name)}</div>
       <div class="mushaf-smeta">${escHtml(curSurah.englishName)} · ${curSurah.revelationType === 'Meccan' ? 'مكية' : 'مدنية'} · ${curSurah.numberOfAyahs} آية</div>
     </div>`;

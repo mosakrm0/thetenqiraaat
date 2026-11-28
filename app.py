@@ -577,9 +577,9 @@ def everyayah_translations_catalog():
         'tracks':    tracks,
         'baseline':  {
             'key':     'hafs_ar_text',
-            'name':    'العربية - حفص (نص)',
-            'source':  'alquran',
-            'edition': 'quran-uthmani',
+            'name':    'العربية - حفص (مصحف مجمع الملك فهد)',
+            'source':  'kfgqpc',
+            'edition': 'hafs',
             'mode':    'ayah-text',
         },
     })

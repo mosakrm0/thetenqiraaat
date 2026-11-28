@@ -31,6 +31,7 @@ QIRAAT_AYAH_MAP_URL = (
 )
 
 KFGQPC_JSON_URLS = {
+    'hafs':   'https://raw.githubusercontent.com/thetruetruth/quran-data-kfgqpc/main/hafs/data/hafsData_v18.json',
     'warsh':  'https://raw.githubusercontent.com/thetruetruth/quran-data-kfgqpc/main/warsh/data/warshData_v10.json',
     'qaloon': 'https://raw.githubusercontent.com/thetruetruth/quran-data-kfgqpc/main/qaloon/data/QaloonData_v10.json',
     'bazzi':  'https://raw.githubusercontent.com/thetruetruth/quran-data-kfgqpc/main/bazzi/data/BazziData_v07.json',
@@ -41,6 +42,7 @@ KFGQPC_JSON_URLS = {
 }
 
 KFGQPC_FONT_FAMILIES = {
+    'hafs':   "'hafs18', 'Amiri Quran', 'Amiri', serif",
     'warsh':  "'warsh10', 'Amiri Quran', 'Amiri', serif",
     'qaloon': "'qaloon10', 'Amiri Quran', 'Amiri', serif",
     'bazzi':  "'bazzi7', 'Amiri Quran', 'Amiri', serif",
@@ -167,7 +169,7 @@ QIRAAT = [
     # 4. Ibn Amir
     {
         'key': 'hisham', 'textId': 'quran-uthmani', 'source': 'alquran', 'fallback': True,
-        'textTier': 'annotated_hafs', 'fontFamily': "'Amiri Quran','Amiri',serif",
+        'textTier': 'annotated_hafs', 'fontFamily': KFGQPC_FONT_FAMILIES['hafs'],
         'countingSystem': 'dimashqi', 'imamKey': 'ibn_amir', 'imamName': 'ابن عامر الشامي',
         'rawiName': 'هشام', 'displayName': 'ابن عامر - هشام', 'color': '#9c4cc9',
         'qfPublicId': None, 'rewayaId': None,
@@ -177,7 +179,7 @@ QIRAAT = [
     },
     {
         'key': 'ibn_dhakwan', 'textId': 'quran-uthmani', 'source': 'alquran', 'fallback': True,
-        'textTier': 'annotated_hafs', 'fontFamily': "'Amiri Quran','Amiri',serif",
+        'textTier': 'annotated_hafs', 'fontFamily': KFGQPC_FONT_FAMILIES['hafs'],
         'countingSystem': 'dimashqi', 'imamKey': 'ibn_amir', 'imamName': 'ابن عامر الشامي',
         'rawiName': 'ابن ذكوان', 'displayName': 'ابن عامر - ابن ذكوان', 'color': '#b06ad9',
         'qfPublicId': None, 'rewayaId': None,
@@ -197,8 +199,8 @@ QIRAAT = [
         'everyAyahHints': ['shouba', 'shuba'],
     },
     {
-        'key': 'hafs', 'textId': 'quran-uthmani', 'source': 'alquran', 'fallback': False,
-        'textTier': 'full', 'fontFamily': "'Amiri Quran','Amiri',serif",
+        'key': 'hafs', 'textId': 'hafs', 'source': 'kfgqpc', 'fallback': False,
+        'textTier': 'kfgqpc_full', 'fontFamily': KFGQPC_FONT_FAMILIES['hafs'],
         'countingSystem': 'kufi', 'imamKey': 'asim', 'imamName': 'عاصم الكوفي',
         'rawiName': 'حفص', 'displayName': 'عاصم - حفص', 'color': '#4cc9a0',
         'qfPublicId': 7, 'rewayaId': 1,
@@ -209,7 +211,7 @@ QIRAAT = [
     # 6. Hamzah
     {
         'key': 'khalaf_hamzah', 'textId': 'quran-uthmani', 'source': 'alquran', 'fallback': True,
-        'textTier': 'annotated_hafs', 'fontFamily': "'Amiri Quran','Amiri',serif",
+        'textTier': 'annotated_hafs', 'fontFamily': KFGQPC_FONT_FAMILIES['hafs'],
         'countingSystem': 'kufi', 'imamKey': 'hamzah', 'imamName': 'حمزة الكوفي',
         'rawiName': 'خلف', 'displayName': 'حمزة - خلف', 'color': '#d96b6b',
         'qfPublicId': None, 'rewayaId': None,
@@ -219,7 +221,7 @@ QIRAAT = [
     },
     {
         'key': 'khallad', 'textId': 'quran-uthmani', 'source': 'alquran', 'fallback': True,
-        'textTier': 'annotated_hafs', 'fontFamily': "'Amiri Quran','Amiri',serif",
+        'textTier': 'annotated_hafs', 'fontFamily': KFGQPC_FONT_FAMILIES['hafs'],
         'countingSystem': 'kufi', 'imamKey': 'hamzah', 'imamName': 'حمزة الكوفي',
         'rawiName': 'خلاد', 'displayName': 'حمزة - خلاد', 'color': '#c94c4c',
         'qfPublicId': None, 'rewayaId': None,
@@ -230,7 +232,7 @@ QIRAAT = [
     # 7. Al-Kisa'i
     {
         'key': 'harith', 'textId': 'quran-uthmani', 'source': 'alquran', 'fallback': True,
-        'textTier': 'annotated_hafs', 'fontFamily': "'Amiri Quran','Amiri',serif",
+        'textTier': 'annotated_hafs', 'fontFamily': KFGQPC_FONT_FAMILIES['hafs'],
         'countingSystem': 'kufi', 'imamKey': 'kisai', 'imamName': 'الكسائي الكوفي',
         'rawiName': 'أبو الحارث', 'displayName': 'الكسائي - أبو الحارث', 'color': '#cc7f2a',
         'qfPublicId': None, 'rewayaId': None,
@@ -240,7 +242,7 @@ QIRAAT = [
     },
     {
         'key': 'douri_kisai', 'textId': 'quran-uthmani', 'source': 'alquran', 'fallback': True,
-        'textTier': 'annotated_hafs', 'fontFamily': "'Amiri Quran','Amiri',serif",
+        'textTier': 'annotated_hafs', 'fontFamily': KFGQPC_FONT_FAMILIES['hafs'],
         'countingSystem': 'kufi', 'imamKey': 'kisai', 'imamName': 'الكسائي الكوفي',
         'rawiName': 'الدوري', 'displayName': 'الكسائي - الدوري', 'color': '#e09a48',
         'qfPublicId': None, 'rewayaId': None,
@@ -251,7 +253,7 @@ QIRAAT = [
     # 8. Abu Ja'far
     {
         'key': 'wardan', 'textId': 'quran-uthmani', 'source': 'alquran', 'fallback': True,
-        'textTier': 'annotated_hafs', 'fontFamily': "'Amiri Quran','Amiri',serif",
+        'textTier': 'annotated_hafs', 'fontFamily': KFGQPC_FONT_FAMILIES['hafs'],
         'countingSystem': 'madani-first', 'imamKey': 'abu_jafar', 'imamName': 'أبو جعفر المدني',
         'rawiName': 'ابن وردان', 'displayName': 'أبو جعفر - ابن وردان', 'color': '#2aa2b0',
         'qfPublicId': None, 'rewayaId': None,
@@ -261,7 +263,7 @@ QIRAAT = [
     },
     {
         'key': 'ibn_jammaz', 'textId': 'quran-uthmani', 'source': 'alquran', 'fallback': True,
-        'textTier': 'annotated_hafs', 'fontFamily': "'Amiri Quran','Amiri',serif",
+        'textTier': 'annotated_hafs', 'fontFamily': KFGQPC_FONT_FAMILIES['hafs'],
         'countingSystem': 'madani-first', 'imamKey': 'abu_jafar', 'imamName': 'أبو جعفر المدني',
         'rawiName': 'ابن جمّاز', 'displayName': 'أبو جعفر - ابن جمّاز', 'color': '#42c2d1',
         'qfPublicId': None, 'rewayaId': None,
@@ -272,7 +274,7 @@ QIRAAT = [
     # 9. Ya'qub
     {
         'key': 'ruways', 'textId': 'quran-uthmani', 'source': 'alquran', 'fallback': True,
-        'textTier': 'annotated_hafs', 'fontFamily': "'Amiri Quran','Amiri',serif",
+        'textTier': 'annotated_hafs', 'fontFamily': KFGQPC_FONT_FAMILIES['hafs'],
         'countingSystem': 'basri', 'imamKey': 'yaqub', 'imamName': 'يعقوب الحضرمي',
         'rawiName': 'رويس', 'displayName': 'يعقوب - رويس', 'color': '#8cbf26',
         'qfPublicId': None, 'rewayaId': None,
@@ -282,7 +284,7 @@ QIRAAT = [
     },
     {
         'key': 'rawh', 'textId': 'quran-uthmani', 'source': 'alquran', 'fallback': True,
-        'textTier': 'annotated_hafs', 'fontFamily': "'Amiri Quran','Amiri',serif",
+        'textTier': 'annotated_hafs', 'fontFamily': KFGQPC_FONT_FAMILIES['hafs'],
         'countingSystem': 'basri', 'imamKey': 'yaqub', 'imamName': 'يعقوب الحضرمي',
         'rawiName': 'روح', 'displayName': 'يعقوب - روح', 'color': '#a8d44c',
         'qfPublicId': None, 'rewayaId': None,
@@ -293,7 +295,7 @@ QIRAAT = [
     # 10. Khalaf al-'Ashir
     {
         'key': 'ishaq', 'textId': 'quran-uthmani', 'source': 'alquran', 'fallback': True,
-        'textTier': 'annotated_hafs', 'fontFamily': "'Amiri Quran','Amiri',serif",
+        'textTier': 'annotated_hafs', 'fontFamily': KFGQPC_FONT_FAMILIES['hafs'],
         'countingSystem': 'kufi', 'imamKey': 'khalaf_ashir', 'imamName': 'خلف العاشر',
         'rawiName': 'إسحاق', 'displayName': 'خلف العاشر - إسحاق', 'color': '#d16b8a',
         'qfPublicId': None, 'rewayaId': None,
@@ -303,7 +305,7 @@ QIRAAT = [
     },
     {
         'key': 'idris', 'textId': 'quran-uthmani', 'source': 'alquran', 'fallback': True,
-        'textTier': 'annotated_hafs', 'fontFamily': "'Amiri Quran','Amiri',serif",
+        'textTier': 'annotated_hafs', 'fontFamily': KFGQPC_FONT_FAMILIES['hafs'],
         'countingSystem': 'kufi', 'imamKey': 'khalaf_ashir', 'imamName': 'خلف العاشر',
         'rawiName': 'إدريس', 'displayName': 'خلف العاشر - إدريس', 'color': '#e38ca7',
         'qfPublicId': None, 'rewayaId': None,

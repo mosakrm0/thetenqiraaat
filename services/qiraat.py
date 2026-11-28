@@ -99,7 +99,8 @@ def fetch_kfgqpc_ayahs(session: requests.Session, surah_id: int, text_id: str) -
     for row in rows or []:
         if not isinstance(row, dict):
             continue
-        sura_no = _kfgqpc_to_int(row.get('sura_no'))
+        raw_sura = row.get('sura_no') if row.get('sura_no') is not None else row.get('sora')
+        sura_no = _kfgqpc_to_int(raw_sura)
         if sura_no != target_surah:
             continue
         ayah_no = _kfgqpc_to_int(row.get('aya_no'))

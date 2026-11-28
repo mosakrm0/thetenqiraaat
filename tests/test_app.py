@@ -69,6 +69,14 @@ class TestAppRoutes(unittest.TestCase):
         self.assertEqual(len(set(keys)), 20)
         for expected in ('hafs', 'warsh', 'qaloon', 'hisham', 'ibn_dhakwan', 'douri_kisai', 'ibn_jammaz', 'rawh', 'idris'):
             self.assertIn(expected, keys)
+        by_key = {q['key']: q for q in data}
+        self.assertEqual(by_key['hafs']['source'], 'kfgqpc')
+        self.assertEqual(by_key['hafs']['textId'], 'hafs')
+        self.assertEqual(by_key['hafs']['textTier'], 'kfgqpc_full')
+        self.assertIn('hafs18', by_key['hafs']['fontFamily'])
+        for q in data:
+            if q['textTier'] == 'annotated_hafs':
+                self.assertIn('hafs18', q['fontFamily'])
 
     def test_imams_endpoint(self):
         resp = self.client.get('/api/imams')
@@ -121,6 +129,8 @@ class TestAppRoutes(unittest.TestCase):
         self.assertIn('hafs', body['data'])
         self.assertIn('warsh', body['data'])
         self.assertIn('ibn_dhakwan', body['data'])
+        self.assertEqual(body['data']['hafs']['text_tier'], 'kfgqpc_full')
+        self.assertIn('hafs18', body['data']['hafs']['font_family'])
         self.assertEqual(body['data']['warsh']['text_tier'], 'kfgqpc_full')
         self.assertEqual(body['data']['ibn_dhakwan']['ayahs'][0]['text'], 'بسم الله الرحمن الرحيم (لا تعد آية في هذه القراءة)')
         self.assertTrue(body['data']['ibn_dhakwan']['ayahs'][0]['skip_diff'])
