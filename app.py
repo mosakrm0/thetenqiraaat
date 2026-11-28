@@ -35,17 +35,16 @@ from services.audio import (
     resolve_surah_audio,
 )
 from services.http_client import get_http_session, is_allowed_audio_url
-from services.qiraat import (
-    fetch_external_and_store,
-    get_surah_count_notes,
-    get_surah_variants,
-    get_surah_variants_with_meta,
-)
 from services.qf_qiraat import (
     qf_get_juncture_detail,
     qf_get_verse_matrix,
     qf_qiraat_is_enabled,
     qf_qiraat_status,
+)
+from services.qiraat import (
+    fetch_external_and_store,
+    get_surah_count_notes,
+    get_surah_variants_with_meta,
 )
 from services.translations import (
     everyayah_find_track,

@@ -8,7 +8,6 @@ import config
 import db as db_mod
 from services import qf_qiraat as qf_svc
 from services.http_client import SafeDiskCache
-from services.qiraat import get_surah_variants_with_meta
 
 
 def _make_resp(status_code: int, payload: dict):
