@@ -23,9 +23,10 @@ const SURAH_LIST_TTL = 1000 * 60 * 60 * 24;
 const EDITION_TTL    = 1000 * 60 * 60 * 6;
 const AUDIO_MAP_TTL  = 1000 * 60 * 60 * 6;
 
-const cache          = createCache('qiraat-cache-v5:');
+const cache          = createCache('qiraat-cache-v6:');
 const audioMapCache  = new Map();
 const recitersCache  = new Map();
+const junctureDetailCache = new Map();
 
 let QIRAAT               = [];
 let IMAMS                = [];
@@ -41,6 +42,7 @@ let reciterTickets       = {};
 let highlightDiffs       = true;
 let autoPlayEnabled      = false;
 let playbackSpeed        = 1;
+let qfQiraatMeta         = { enabled: false, status: 'disabled' };
 
 // ── boot ───────────────────────────────────────────────────────────────────────
 (async () => {
@@ -304,22 +306,118 @@ function setPlaybackSpeed(val) {
       .trim();
   }
 
-  function renderAyahTextWithDiff(text, hafsText, qKey) {
-    if (!highlightDiffs || !hafsText || qKey === 'hafs') {
+  function _normVariantLookup(text) {
+    return normalizeArabicSearch(
+      String(text || '')
+        .replace(/[\u06D6-\u06ED\u0640\u00A0\u200C\u200D٠-٩0-9۞۩]/g, '')
+    );
+  }
+
+  function _buildVariantTokenMap(tokens, variantsList) {
+    const matchedSpans = new Map();
+    const occupied = new Set();
+    if (!Array.isArray(tokens) || !tokens.length || !Array.isArray(variantsList) || !variantsList.length) {
+      return matchedSpans;
+    }
+
+    const usedVariants = new Set();
+    // Pass 1: Explicit 1-based word_position from QF segments
+    variantsList.forEach((v, vIdx) => {
+      const pos = Number(v?.word_position);
+      if (Number.isInteger(pos) && pos >= 1 && pos <= tokens.length) {
+        const idx = pos - 1;
+        if (!occupied.has(idx)) {
+          occupied.add(idx);
+          usedVariants.add(vIdx);
+          matchedSpans.set(idx, { endIdx: idx, vIdx, variant: v });
+        }
+      }
+    });
+
+    // Pass 2: Normalized Arabic phrase/word match against hafs_word
+    const normTokens = tokens.map(t => _normVariantLookup(t));
+    variantsList.forEach((v, vIdx) => {
+      if (usedVariants.has(vIdx)) return;
+      const hw = _normVariantLookup(v?.hafs_word || '');
+      if (!hw) return;
+      const hwParts = hw.split(/\s+/).filter(Boolean);
+      if (!hwParts.length || hwParts.length > 4) return;
+
+      for (let i = 0; i <= normTokens.length - hwParts.length; i++) {
+        let overlap = false;
+        for (let k = 0; k < hwParts.length; k++) {
+          if (occupied.has(i + k)) { overlap = true; break; }
+        }
+        if (overlap) continue;
+
+        let ok = true;
+        for (let k = 0; k < hwParts.length; k++) {
+          const nt = normTokens[i + k];
+          const hp = hwParts[k];
+          if (!nt || (nt !== hp && !(hp.length >= 3 && nt.includes(hp)))) {
+            ok = false;
+            break;
+          }
+        }
+        if (ok) {
+          for (let k = 0; k < hwParts.length; k++) occupied.add(i + k);
+          usedVariants.add(vIdx);
+          matchedSpans.set(i, { endIdx: i + hwParts.length - 1, vIdx, variant: v });
+          break;
+        }
+      }
+    });
+
+    return matchedSpans;
+  }
+
+  function _hasConcreteVariantText(v, baseSpanText) {
+    const vt = String(v?.variant_text || '').trim();
+    if (!vt || vt === 'أصول القراءة' || vt === 'فرش الحروف') return false;
+    return _normDiffToken(vt) !== _normDiffToken(baseSpanText);
+  }
+
+  function renderAyahTextWithDiff(text, hafsText, qKey, variantsList = [], isFallback = false, ayahNum = 0) {
+    if (!highlightDiffs) {
       return escHtml(text);
     }
     const tokens = String(text || '').split(/\s+/).filter(Boolean);
+    if (!tokens.length) return escHtml(text);
+
+    const variantMap = _buildVariantTokenMap(tokens, variantsList);
     const hafsTokens = String(hafsText || '').split(/\s+/).filter(Boolean);
     const hafsDiffSet = new Set(hafsTokens.map(_normDiffToken).filter(Boolean));
 
-    return tokens.map(tok => {
-      const norm = _normDiffToken(tok);
-      if (!norm) return escHtml(tok);
-      if (!hafsDiffSet.has(norm)) {
-        return `<span class="diff-word">${escHtml(tok)}</span>`;
+    const parts = [];
+    for (let i = 0; i < tokens.length; i++) {
+      const span = variantMap.get(i);
+      if (span) {
+        const spanTokens = tokens.slice(i, span.endIdx + 1);
+        const spanText = spanTokens.join(' ');
+        const v = span.variant || {};
+        const isQf = v.source === 'quran_foundation';
+        const showInlineAlt = isFallback && _hasConcreteVariantText(v, spanText);
+        const inner = showInlineAlt
+          ? `<span class="dw-base">${escHtml(spanText)}</span><span class="dw-alt">${escHtml(v.variant_text)}</span>`
+          : escHtml(spanText);
+        parts.push(
+          `<button type="button" class="diff-word diff-word-btn${isQf ? ' is-qf-diff' : ''}" data-qkey="${escAttr(qKey)}" data-ayah="${ayahNum}" data-vidx="${span.vIdx}" aria-expanded="false">${inner}</button>`
+        );
+        i = span.endIdx;
+        continue;
       }
-      return escHtml(tok);
-    }).join(' ');
+
+      const tok = tokens[i];
+      if (!isFallback && hafsText && qKey !== 'hafs') {
+        const norm = _normDiffToken(tok);
+        if (norm && !hafsDiffSet.has(norm)) {
+          parts.push(`<span class="diff-word">${escHtml(tok)}</span>`);
+          continue;
+        }
+      }
+      parts.push(escHtml(tok));
+    }
+    return parts.join(' ');
   }
 
 // ── audio source resolution (backend 4-tier) ──────────────────────────────────
@@ -451,8 +549,8 @@ async function onReciterChange(qKey, newReciterId) {
   const start = Math.trunc(Number(document.getElementById('r-start').value)) || 1;
   const end = Math.trunc(Number(document.getElementById('r-end').value)) || curSurah.numberOfAyahs;
   if (window._lastRenderArgs) {
-    const { textData, fallbackFlags, fetchMeta, variantsMap, countNotesMap } = window._lastRenderArgs;
-    renderCurrentView(chosen, textData, start, end, resolvedAudioSources, fallbackFlags, fetchMeta, variantsMap, countNotesMap);
+    const { textData, fallbackFlags, fetchMeta, variantsMap, countNotesMap, hasQfMap } = window._lastRenderArgs;
+    renderCurrentView(chosen, textData, start, end, resolvedAudioSources, fallbackFlags, fetchMeta, variantsMap, countNotesMap, hasQfMap);
   }
 }
 
@@ -466,7 +564,7 @@ function workspaceHeaderMarkup() {
   </div>`;
 }
 
-function textTierBadge(q, textState) {
+function textTierBadge(q, textState, hasQfVariants = false) {
   if (textState?.status === 'error') {
     const tip = textState.error ? ` title="${escAttr(textState.error)}"` : '';
     return `<span class="fallback-badge" style="background:var(--danger);color:#fff"${tip}>تعذّر جلب النص</span>`;
@@ -476,6 +574,9 @@ function textTierBadge(q, textState) {
   }
   if (q.textTier === 'kfgqpc_full') {
     return '<span class="tier-badge tier-full" title="نص عثماني مخصص من مصحف مجمع الملك فهد">مصحف مجمع الملك فهد</span>';
+  }
+  if (hasQfVariants) {
+    return '<span class="tier-badge tier-qf" title="نص حفص مع فروق كلمات حية من واجهة مؤسسة القرآن">فروق QF الحية</span>';
   }
   if (q.textTier === 'annotated_hafs' || q.fallback) {
     return '<span class="fallback-badge" title="يعرض نص حفص مع بيان أوجه القراءة المتوفرة">نص حفص + الأوجه</span>';
@@ -513,22 +614,36 @@ function buildAudioMarkup(audio, pid, qKey, audioAyah, extraAyah = null, slotAya
   return '<div class="audio-player disabled">لا يتوفر صوت لهذه القراءة حالياً</div>';
 }
 
-  function buildVariantsMarkup(variantsList) {
+  function _variantSourceLabel(source) {
+    if (source === 'quran_foundation') return 'QF';
+    if (source === 'shatibiyyah_durrah') return 'الشاطبية والدرة';
+    return 'مُحقق';
+  }
+
+  function buildVariantsMarkup(variantsList, qKey = '', ayahNum = 0) {
     if (!Array.isArray(variantsList) || !variantsList.length) return '';
+    const hasQf = variantsList.some(v => v.source === 'quran_foundation');
     return `<div class="q-variants">
       <div class="qv-title">أوجه القراءة في هذه الآية:</div>
-      ${variantsList.map(v => {
+      ${variantsList.map((v, idx) => {
         const hw = (v.hafs_word || '').trim();
         const vt = (v.variant_text || '').trim();
         const wordHtml = (hw && vt && hw !== vt)
           ? `<span class="qv-hafs">${escHtml(hw)}</span> - <span class="qv-var">${escHtml(vt)}</span>`
           : `<span class="qv-var">${escHtml(vt || hw)}</span>`;
-        return `<div class="qv-item">
-          ${wordHtml}
-          <span class="qv-rule">${v.rule_type === 'usul' ? 'أصول' : 'فرش'}</span>
+        const srcTag = _variantSourceLabel(v.source);
+        return `<button type="button" class="qv-item qv-item-btn" data-qkey="${escAttr(qKey)}" data-ayah="${ayahNum}" data-vidx="${idx}" aria-expanded="false">
+          <div class="qv-item-head">
+            <span>${wordHtml}</span>
+            <span class="qv-badges">
+              <span class="qv-rule">${v.rule_type === 'usul' ? 'أصول' : 'فرش'}</span>
+              <span class="qv-source-tag${v.source === 'quran_foundation' ? ' is-qf' : ''}">${escHtml(srcTag)}</span>
+            </span>
+          </div>
           ${v.note ? `<div class="qv-note">${escHtml(v.note)}</div>` : ''}
-        </div>`;
+        </button>`;
       }).join('')}
+      ${hasQf ? '<div class="qv-attribution">المصدر: واجهة القراءات - مؤسسة القرآن (Quran Foundation)</div>' : ''}
     </div>`;
   }
 
@@ -547,7 +662,7 @@ function buildReciterSelectMarkup(q, audio) {
   </select>`;
 }
 
-function buildQiraatLabel(q, audio, textState) {
+function buildQiraatLabel(q, audio, textState, hasQfVariants = false) {
   const timedBadge = audio?.mode === 'timed-surah'
     ? '<span class="tier-badge tier-timed" title="مقطع آية بآية من ملف السورة عبر توقيت الآيات">موقّت</span>'
     : '';
@@ -555,7 +670,7 @@ function buildQiraatLabel(q, audio, textState) {
     <span class="qc-dot" style="background:${escAttr(q.color || '#888')}"></span>
     <span class="qc-name">${escHtml(q.displayName || q.rawiName || q.key)}</span>
     <span class="qc-reciter">${escHtml(audio?.reciter || '')}</span>
-    ${textTierBadge(q, textState)}
+    ${textTierBadge(q, textState, hasQfVariants)}
     ${timedBadge}
   </div>`;
 }
@@ -588,7 +703,7 @@ async function loadContent() {
   const ticket   = ++loadTicket;
   const chosen   = QIRAAT.filter(q => selected.has(q.key));
   const reqKeys  = Array.from(new Set(['hafs', ...chosen.map(q => q.key)]));
-  const textData = {}, fallbackFlags = {}, fetchMeta = {}, variantsMap = {}, countNotesMap = {};
+  const textData = {}, fallbackFlags = {}, fetchMeta = {}, variantsMap = {}, countNotesMap = {}, hasQfMap = {};
   resolvedAudioSources = {};
 
   try {
@@ -597,6 +712,7 @@ async function loadContent() {
       url: `/api/surah/${curSurah.number}?qiraat=${encodeURIComponent(reqKeys.join(','))}`,
       ttlMs: EDITION_TTL, retries: 2,
     });
+    qfQiraatMeta = d?.meta?.qf_qiraat || { enabled: false, status: 'disabled' };
     if (d?.data) {
       for (const key of reqKeys) {
         const entry = d.data[key];
@@ -606,6 +722,7 @@ async function loadContent() {
           fetchMeta[key]     = { status: entry.fetch_status || 'cached', error: entry.error || null };
           variantsMap[key]   = entry.variants || {};
           countNotesMap[key] = entry.count_notes || {};
+          hasQfMap[key]      = Boolean(entry.has_qf_variants);
         }
       }
     }
@@ -625,14 +742,14 @@ async function loadContent() {
   }
 
   if (ticket !== loadTicket) return;
-  window._lastRenderArgs = { textData, fallbackFlags, fetchMeta, variantsMap, countNotesMap };
-  renderCurrentView(chosen, textData, start, end, buildDefaultAudioSources(chosen), fallbackFlags, fetchMeta, variantsMap, countNotesMap);
+  window._lastRenderArgs = { textData, fallbackFlags, fetchMeta, variantsMap, countNotesMap, hasQfMap };
+  renderCurrentView(chosen, textData, start, end, buildDefaultAudioSources(chosen), fallbackFlags, fetchMeta, variantsMap, countNotesMap, hasQfMap);
 
   resolveAudioSources(chosen, curSurah.number)
     .then(sources => {
       if (ticket !== loadTicket) return;
       resolvedAudioSources = sources;
-      renderCurrentView(chosen, textData, start, end, sources, fallbackFlags, fetchMeta, variantsMap, countNotesMap);
+      renderCurrentView(chosen, textData, start, end, sources, fallbackFlags, fetchMeta, variantsMap, countNotesMap, hasQfMap);
     })
     .catch(err => {
       if (ticket !== loadTicket) return;
@@ -641,16 +758,16 @@ async function loadContent() {
     });
 }
 
-function renderCurrentView(chosen, textData, start, end, audioSources, fallbackFlags, fetchMeta, variantsMap, countNotesMap) {
+function renderCurrentView(chosen, textData, start, end, audioSources, fallbackFlags, fetchMeta, variantsMap, countNotesMap, hasQfMap = {}) {
   if (activeTab === 'mushaf') {
-    renderMushaf(chosen, textData, start, end, audioSources, fallbackFlags, fetchMeta, variantsMap, countNotesMap);
+    renderMushaf(chosen, textData, start, end, audioSources, fallbackFlags, fetchMeta, variantsMap, countNotesMap, hasQfMap);
   } else {
-    renderCompare(chosen, textData, start, end, audioSources, fallbackFlags, fetchMeta, variantsMap, countNotesMap);
+    renderCompare(chosen, textData, start, end, audioSources, fallbackFlags, fetchMeta, variantsMap, countNotesMap, hasQfMap);
   }
 }
 
 // ── mushaf view ────────────────────────────────────────────────────────────────
-function renderMushaf(chosen, textData, start, end, audioSources, fallbackFlags, fetchMeta = {}, variantsMap = {}, countNotesMap = {}) {
+function renderMushaf(chosen, textData, start, end, audioSources, fallbackFlags, fetchMeta = {}, variantsMap = {}, countNotesMap = {}, hasQfMap = {}) {
   const showB = curSurah.number !== 9;
   const isF   = curSurah.number === 1;
 
@@ -699,11 +816,11 @@ function renderMushaf(chosen, textData, start, end, audioSources, fallbackFlags,
       const cNotes     = countNotesMap[q.key]?.[String(i)] || [];
 
       h += `<div class="q-card${isFallback ? ' is-fallback' : ''}">
-        ${buildQiraatLabel(q, audio, textState)}
+        ${buildQiraatLabel(q, audio, textState, Boolean(hasQfMap[q.key]))}
         ${buildReciterSelectMarkup(q, audio)}
         ${buildCountNotesMarkup(cNotes)}
-        <div class="qc-text" style="font-family:${escAttr(qFont)}">${skipDiff ? escHtml(txt) : renderAyahTextWithDiff(txt, hafsTxt, q.key)}</div>
-        ${buildVariantsMarkup(vList)}
+        <div class="qc-text" style="font-family:${escAttr(qFont)}">${skipDiff ? escHtml(txt) : renderAyahTextWithDiff(txt, hafsTxt, q.key, vList, isFallback, i)}</div>
+        ${buildVariantsMarkup(vList, q.key, i)}
         ${buildAudioMarkup(audio, pid, q.key, audioAyah, extraAyah, i)}
       </div>`;
     });
@@ -715,7 +832,7 @@ function renderMushaf(chosen, textData, start, end, audioSources, fallbackFlags,
 }
 
 // ── compare view ───────────────────────────────────────────────────────────────
-function renderCompare(chosen, textData, start, end, audioSources, fallbackFlags, fetchMeta = {}, variantsMap = {}, countNotesMap = {}) {
+function renderCompare(chosen, textData, start, end, audioSources, fallbackFlags, fetchMeta = {}, variantsMap = {}, countNotesMap = {}, hasQfMap = {}) {
   const cols = Math.min(chosen.length || 1, 3);
   let h = `${workspaceHeaderMarkup()}<div class="compare-grid" data-cols="${cols}" style="--cmp-cols:${cols}">`;
 
@@ -731,7 +848,7 @@ function renderCompare(chosen, textData, start, end, audioSources, fallbackFlags
         <div class="cmp-head-name">
           <span class="qc-dot" style="background:${escAttr(q.color)}"></span>
           ${escHtml(q.displayName || q.rawiName)}
-          ${textTierBadge(q, textState)}
+          ${textTierBadge(q, textState, Boolean(hasQfMap[q.key]))}
         </div>
         <div class="cmp-head-sub">${escHtml(audio.reciter || '')}</div>
         ${buildReciterSelectMarkup(q, audio)}
@@ -755,8 +872,8 @@ function renderCompare(chosen, textData, start, end, audioSources, fallbackFlags
         <div class="cmp-num">${i}</div>
         <div style="flex:1;min-width:0">
           ${buildCountNotesMarkup(cNotes)}
-          <div class="cmp-text" style="font-family:${escAttr(qFont)}">${skipDiff ? escHtml(txt) : renderAyahTextWithDiff(txt, hafsTxt, q.key)}</div>
-          ${buildVariantsMarkup(vList)}
+          <div class="cmp-text" style="font-family:${escAttr(qFont)}">${skipDiff ? escHtml(txt) : renderAyahTextWithDiff(txt, hafsTxt, q.key, vList, isFallback, i)}</div>
+          ${buildVariantsMarkup(vList, q.key, i)}
           ${buildAudioMarkup(audio, pid, q.key, audioAyah, extraAyah, i)}
         </div>
       </div>`;
@@ -844,8 +961,158 @@ document.addEventListener('click', (e) => {
   if (trk) {
     const player = trk.closest('.audio-player');
     if (player) seek(player.dataset.pid, e, trk);
+    return;
+  }
+
+  const closeBtn = e.target.closest('.qv-close-btn');
+  if (closeBtn) {
+    const insp = closeBtn.closest('.qv-inspector');
+    if (insp) closeVariantInspector(insp);
+    return;
+  }
+
+  const trigger = e.target.closest('.diff-word-btn, .qv-item-btn');
+  if (trigger) {
+    openVariantInspector(trigger);
   }
 });
+
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') {
+    document.querySelectorAll('.qv-inspector').forEach(closeVariantInspector);
+  }
+});
+
+function _riwayaDisplayName(qKey) {
+  const found = QIRAAT.find(q => q.key === qKey);
+  return found ? (found.displayName || found.rawiName || qKey) : qKey;
+}
+
+function closeVariantInspector(inspEl) {
+  if (!inspEl) return;
+  const host = inspEl.closest('.q-card, .cmp-ayah');
+  if (host) {
+    host.querySelectorAll('[aria-expanded="true"]').forEach(el => el.setAttribute('aria-expanded', 'false'));
+  }
+  inspEl.remove();
+}
+
+async function fetchJunctureDetail(junctureId) {
+  const key = String(junctureId);
+  if (junctureDetailCache.has(key)) return junctureDetailCache.get(key);
+  try {
+    const data = await fetchJsonWithRetry(`/api/qiraat/juncture/${encodeURIComponent(key)}`, { retries: 1, timeoutMs: 10000 });
+    if (data?.available) {
+      junctureDetailCache.set(key, data);
+    }
+    return data;
+  } catch {
+    return null;
+  }
+}
+
+function _renderInspectorBody(v, qKey, detail = null, isLoading = false) {
+  const hw = (v.hafs_word || '').trim();
+  const vt = (v.variant_text || '').trim();
+  const ruleLabel = v.rule_type === 'usul' ? 'أصول القراءة' : 'فرش الحروف';
+  const srcLabel = _variantSourceLabel(v.source);
+  const shared = Array.isArray(v.shared_riwayat) && v.shared_riwayat.length
+    ? v.shared_riwayat.map(k => _riwayaDisplayName(k)).join('، ')
+    : '';
+  const gram = (detail?.grammatical_form || v.grammatical_form || '').trim();
+  const root = (detail?.root_letters || v.root_letters || '').trim();
+  const explanation = (detail?.explanation || '').trim();
+  const readings = Array.isArray(detail?.readings) && detail.readings.length
+    ? detail.readings
+    : (Array.isArray(v.other_readings) ? v.other_readings : []);
+
+  return `<div class="qv-insp-reading">
+      <div class="qv-insp-col">
+        <span class="qv-insp-lbl">حفص</span>
+        <span class="qv-insp-word">${escHtml(hw || '—')}</span>
+      </div>
+      <div class="qv-insp-col">
+        <span class="qv-insp-lbl">${escHtml(_riwayaDisplayName(qKey))}</span>
+        <span class="qv-insp-word is-alt">${escHtml(vt || hw || '—')}</span>
+      </div>
+    </div>
+    <div class="qv-insp-chips">
+      <span class="qv-rule">${escHtml(ruleLabel)}</span>
+      <span class="qv-source-tag${v.source === 'quran_foundation' ? ' is-qf' : ''}">${escHtml(srcLabel)}</span>
+      ${v.transliteration ? `<span class="qv-insp-chip">النطق: ${escHtml(v.transliteration)}</span>` : ''}
+      ${gram ? `<span class="qv-insp-chip">الصيغة: ${escHtml(gram)}</span>` : ''}
+      ${root ? `<span class="qv-insp-chip">الجذر: ${escHtml(root)}</span>` : ''}
+    </div>
+    ${v.translation ? `<div class="qv-insp-meta"><strong>المعنى:</strong> ${escHtml(v.translation)}</div>` : ''}
+    ${shared ? `<div class="qv-insp-meta"><strong>وافقها في هذا الوجه:</strong> ${escHtml(shared)}</div>` : ''}
+    ${v.note ? `<div class="qv-insp-explain">${escHtml(v.note)}</div>` : ''}
+    ${isLoading ? '<div class="qv-insp-loading">جارٍ جلب التوجيه العلمي...</div>' : ''}
+    ${explanation ? `<div class="qv-insp-explain">${escHtml(explanation)}</div>` : ''}
+    ${readings.length ? `<div class="qv-insp-others">
+      <div class="qv-insp-lbl">وجوه القراءة في هذا الموضع:</div>
+      ${readings.map(r => {
+        const rNames = Array.isArray(r.riwayat) ? r.riwayat.map(k => _riwayaDisplayName(k)).join('، ') : '';
+        return `<div class="qv-insp-other-row">
+          <span class="qv-var">${escHtml(r.text || '')}</span>
+          ${rNames ? `<span class="qv-note">${escHtml(rNames)}</span>` : ''}
+          ${r.explanation ? `<div class="qv-note">${escHtml(r.explanation)}</div>` : ''}
+        </div>`;
+      }).join('')}
+    </div>` : ''}
+    ${v.source === 'quran_foundation' ? '<div class="qv-attribution">المصدر: واجهة القراءات - مؤسسة القرآن (Quran Foundation)</div>' : ''}`;
+}
+
+async function openVariantInspector(trigger) {
+  const qKey = trigger.dataset.qkey || '';
+  const ayah = trigger.dataset.ayah || '';
+  const vIdx = Number(trigger.dataset.vidx);
+  const v = window._lastRenderArgs?.variantsMap?.[qKey]?.[ayah]?.[vIdx];
+  const host = trigger.closest('.q-card, .cmp-ayah');
+  if (!v || !host) return;
+
+  const existing = host.querySelector('.qv-inspector');
+  const sameTarget = existing && existing.dataset.qkey === qKey && existing.dataset.ayah === ayah && existing.dataset.vidx === String(vIdx);
+  if (existing) closeVariantInspector(existing);
+  if (sameTarget) return;
+
+  trigger.setAttribute('aria-expanded', 'true');
+  const insp = document.createElement('div');
+  insp.className = 'v-window qv-inspector';
+  insp.dataset.qkey = qKey;
+  insp.dataset.ayah = ayah;
+  insp.dataset.vidx = String(vIdx);
+
+  const needsDetail = v.source === 'quran_foundation' && Number.isInteger(Number(v.juncture_id)) && Number(v.juncture_id) > 0;
+  insp.innerHTML = `<div class="v-titlebar">
+      <span>تفاصيل وجه القراءة</span>
+      <button type="button" class="v-btn qv-close-btn">إغلاق</button>
+    </div>
+    <div class="v-window-body qv-insp-body">${_renderInspectorBody(v, qKey, null, needsDetail)}</div>`;
+
+  const variantsWrap = host.querySelector('.q-variants');
+  if (variantsWrap) variantsWrap.after(insp);
+  else host.appendChild(insp);
+
+  if (needsDetail) {
+    const detail = await fetchJunctureDetail(v.juncture_id);
+    if (!insp.isConnected) return;
+    const bodyEl = insp.querySelector('.qv-insp-body');
+    if (bodyEl) {
+      const matchedRd = Array.isArray(detail?.readings)
+        ? detail.readings.find(r => r.id === v.reading_id)
+        : null;
+      const mergedDetail = detail?.available
+        ? {
+            explanation:      matchedRd?.explanation || detail.explanation || '',
+            grammatical_form: matchedRd?.grammatical_form || '',
+            root_letters:     matchedRd?.root_letters || '',
+            readings:         detail.readings || [],
+          }
+        : null;
+      bodyEl.innerHTML = _renderInspectorBody(v, qKey, mergedDetail, false);
+    }
+  }
+}
 
 function _playNextInSequence(qKey, ayah) {
   if (!autoPlayEnabled || !qKey || !ayah) return;

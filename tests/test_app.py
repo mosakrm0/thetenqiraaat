@@ -375,6 +375,9 @@ class TestAppRoutes(unittest.TestCase):
         sc_js = (root / 'static' / 'script.js').read_text(encoding='utf-8')
         self.assertNotIn('onchange="onReciterChange(', sc_js)
         self.assertIn('normalizeArabicSearch', sc_js)
+        self.assertIn('qiraat-cache-v6:', sc_js)
+        self.assertIn('diff-word-btn', sc_js)
+        self.assertIn('qv-inspector', sc_js)
 
         for tpl in ('readings.html', 'translations.html', 'intro.html'):
             html = (root / 'templates' / tpl).read_text(encoding='utf-8')

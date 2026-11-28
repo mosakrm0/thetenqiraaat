@@ -18,6 +18,7 @@ from config import (
     REQUEST_TIMEOUT,
 )
 from services.http_client import get_cache, get_http_session
+from services.qf_qiraat import qf_get_chapter_variants
 
 logger = logging.getLogger(__name__)
 
@@ -180,10 +181,16 @@ def fetch_external_and_store(surah_id: int, conn: sqlite3.Connection, qiraa_keys
     return status_map
 
 
-def get_surah_variants(conn: sqlite3.Connection, surah_id: int, qiraa_keys: list[str] | None = None) -> dict[str, dict[int, list[dict]]]:
+def get_surah_variants_with_meta(
+    conn: sqlite3.Connection,
+    surah_id: int,
+    qiraa_keys: list[str] | None = None,
+    include_qf: bool = True,
+) -> tuple[dict[str, dict[int, list[dict]]], dict]:
     """
-    Return {qiraa_key: {ayah_num: [{hafs_word, variant_text, note, rule_type, source}]}}
-    from SQLite qiraat_variants (plus optional QF Qira'at v4 enrichment if enabled).
+    Return `({qiraa_key: {ayah_num: [variant_dict, ...]}}, qf_meta)`
+    merging live Quran Foundation Qira'at v4 variants (when enabled) with
+    local SQLite `qiraat_variants` (`curated` + `shatibiyyah_durrah`).
     """
     c = conn.cursor()
     if qiraa_keys:
@@ -205,7 +212,7 @@ def get_surah_variants(conn: sqlite3.Connection, surah_id: int, qiraa_keys: list
             (surah_id,),
         )
 
-    out: dict[str, dict[int, list[dict]]] = {}
+    local_out: dict[str, dict[int, list[dict]]] = {}
     all_notes: dict[int, list[dict]] = {}
     for row in c.fetchall():
         item = {
@@ -218,30 +225,69 @@ def get_surah_variants(conn: sqlite3.Connection, surah_id: int, qiraa_keys: list
         if row['qiraa'] == '_all':
             all_notes.setdefault(int(row['ayah']), []).append(item)
         else:
-            q_map = out.setdefault(row['qiraa'], {})
+            q_map = local_out.setdefault(row['qiraa'], {})
             q_map.setdefault(int(row['ayah']), []).append(item)
 
     if all_notes:
         target_keys = qiraa_keys or [q['key'] for q in QIRAAT]
         for qk in target_keys:
-            q_map = out.setdefault(qk, {})
+            q_map = local_out.setdefault(qk, {})
             for ayah_num, items in all_notes.items():
                 q_map.setdefault(ayah_num, []).extend(items)
 
-    # Deduplicate per (qiraa, ayah) by normalized (hafs_word, note prefix)
-    for qk, ayah_dict in out.items():
-        for ayah_num, items in ayah_dict.items():
-            seen_sig: set[tuple[str, str]] = set()
+    qf_out: dict[str, dict[int, list[dict]]] = {}
+    qf_meta: dict = {'enabled': False, 'status': 'disabled'}
+    if include_qf:
+        qf_out, qf_meta = qf_get_chapter_variants(surah_id, qiraa_keys)
+
+    merged: dict[str, dict[int, list[dict]]] = {}
+    all_qiraa_keys = set(local_out) | set(qf_out)
+    for qk in all_qiraa_keys:
+        local_ayahs = local_out.get(qk, {})
+        qf_ayahs = qf_out.get(qk, {})
+        merged_ayahs: dict[int, list[dict]] = {}
+        for ayah_num in set(local_ayahs) | set(qf_ayahs):
+            combined = [
+                *qf_ayahs.get(ayah_num, []),
+                *[it for it in local_ayahs.get(ayah_num, []) if it.get('source') == 'curated'],
+                *[it for it in local_ayahs.get(ayah_num, []) if it.get('source') != 'curated'],
+            ]
+            seen_sig: set[tuple] = set()
             deduped = []
-            for it in items:
-                sig = (_norm_ar_search(it.get('hafs_word') or ''), _norm_ar_search(it.get('note') or '')[:40])
+            for it in combined:
+                if it.get('source') == 'quran_foundation':
+                    sig = (
+                        'qf',
+                        it.get('juncture_id'),
+                        it.get('reading_id'),
+                        _norm_ar_search(it.get('hafs_word') or ''),
+                        _norm_ar_search(it.get('variant_text') or ''),
+                    )
+                else:
+                    sig = (
+                        'local',
+                        _norm_ar_search(it.get('hafs_word') or ''),
+                        _norm_ar_search(it.get('note') or '')[:40],
+                    )
                 if sig in seen_sig:
                     continue
                 seen_sig.add(sig)
                 deduped.append(it)
-            ayah_dict[ayah_num] = deduped
+            if deduped:
+                merged_ayahs[ayah_num] = deduped
+        if merged_ayahs:
+            merged[qk] = merged_ayahs
 
-    return out
+    return merged, qf_meta
+
+
+def get_surah_variants(conn: sqlite3.Connection, surah_id: int, qiraa_keys: list[str] | None = None) -> dict[str, dict[int, list[dict]]]:
+    """
+    Return {qiraa_key: {ayah_num: [{hafs_word, variant_text, note, rule_type, source, ...}]}}
+    from SQLite qiraat_variants plus live Quran Foundation Qira'at v4 enrichment if enabled.
+    """
+    variants_map, _ = get_surah_variants_with_meta(conn, surah_id, qiraa_keys=qiraa_keys, include_qf=True)
+    return variants_map
 
 
 def get_surah_count_notes(conn: sqlite3.Connection, surah_id: int, qiraa_keys: list[str] | None = None) -> dict[str, dict[int, list[dict]]]:

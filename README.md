@@ -62,6 +62,10 @@ python app.py
 - `MAX_TRANSLATIONS_PER_REQUEST` — maximum translation keys accepted per `/api/translations/surah/<id>` request (defaults to `12`).
 - `QURAN_API_TIMEOUT` / `QURAN_API_RETRIES` — upstream request timeout (default `12s`) and retry count (default `2`).
 - `QF_CLIENT_ID`, `QF_CLIENT_SECRET`, `QF_ENV`, `QF_QIRAAT_ENABLED` — optional Quran Foundation OAuth2 integration.
+  - Set `QF_QIRAAT_ENABLED=true` (with `QF_CLIENT_ID` and `QF_CLIENT_SECRET` holding a production `qiraat.read` scope) to enrich all 20 riwayat—especially the 12 non-KFGQPC riwayat—with live word-level Qira'at diffs and juncture explanations from Quran Foundation API v4.
+  - Optional tuning: `QF_QIRAAT_SCOPE` (default `qiraat.read`), `QF_QIRAAT_LANGUAGE` (default `ar`), `QF_QIRAAT_TEXT_FIELD` (default `text_uthmani`), `QF_QIRAAT_CACHE_TTL_SEC` (default `21600`), `QF_QIRAAT_NEGATIVE_TTL_SEC` (default `900`).
+  - Live Qira'at responses are cached ephemerally via `SafeDiskCache` (never persisted into `quran.db` or `data/*.json`) and attributed to Quran Foundation in the UI.
+  - Live Qira'at endpoints: `GET /api/qiraat/status`, `GET /api/qiraat/juncture/<id>`, and `GET /api/qiraat/verse/<surah>/<ayah>`.
 
 ### Seeder Options
 ```bash

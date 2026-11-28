@@ -39,6 +39,13 @@ from services.qiraat import (
     fetch_external_and_store,
     get_surah_count_notes,
     get_surah_variants,
+    get_surah_variants_with_meta,
+)
+from services.qf_qiraat import (
+    qf_get_juncture_detail,
+    qf_get_verse_matrix,
+    qf_qiraat_is_enabled,
+    qf_qiraat_status,
 )
 from services.translations import (
     everyayah_find_track,
@@ -416,7 +423,7 @@ def get_surah(surah_id):
         c.execute('SELECT ayah, qiraa, text FROM ayahs WHERE surah = ? ORDER BY ayah', (surah_id,))
         rows = c.fetchall()
 
-        variants_map = get_surah_variants(conn, surah_id, requested_keys)
+        variants_map, qf_meta = get_surah_variants_with_meta(conn, surah_id, requested_keys)
         count_notes_map = get_surah_count_notes(conn, surah_id, requested_keys)
     finally:
         conn.close()
@@ -517,6 +524,11 @@ def get_surah(surah_id):
 
         q_variants = variants_map.get(key, {})
         q_count_notes = count_notes_map.get(key, {})
+        has_qf = any(
+            v.get('source') == 'quran_foundation'
+            for items in q_variants.values()
+            for v in items
+        )
 
         result[key] = {
             'ayahs':           arr,
@@ -526,11 +538,58 @@ def get_surah(surah_id):
             'counting_system': q.get('countingSystem', 'kufi'),
             'fetch_status':    q_status['fetch_status'],
             'error':           q_status['error'],
+            'has_qf_variants': has_qf,
             'variants':        {str(k): v for k, v in q_variants.items()},
             'count_notes':     {str(k): v for k, v in q_count_notes.items()},
         }
 
-    return jsonify({'data': result, 'meta': {'surah': surah_id, 'max_ayah': max_ayah}})
+    return jsonify({'data': result, 'meta': {'surah': surah_id, 'max_ayah': max_ayah, 'qf_qiraat': qf_meta}})
+
+
+@app.route('/api/qiraat/status')
+@limiter.limit('60 per minute')
+def qiraat_qf_status():
+    """Return non-sensitive configuration status for the Quran Foundation Qira'at v4 API."""
+    return jsonify(qf_qiraat_status())
+
+
+@app.route('/api/qiraat/juncture/<int:juncture_id>')
+@limiter.limit('60 per minute')
+def qiraat_juncture_detail(juncture_id):
+    if juncture_id < 1:
+        return jsonify({'available': False, 'error': 'Invalid juncture_id'}), 400
+    return jsonify(qf_get_juncture_detail(juncture_id))
+
+
+@app.route('/api/qiraat/verse/<int:surah_id>/<int:ayah_id>')
+@limiter.limit('60 per minute')
+def qiraat_verse_matrix(surah_id, ayah_id):
+    if surah_id < 1 or surah_id > 114 or ayah_id < 1:
+        return jsonify({'available': False, 'error': 'Invalid surah/ayah'}), 400
+
+    if qf_qiraat_is_enabled():
+        res = qf_get_verse_matrix(surah_id, ayah_id)
+        if res.get('available'):
+            return jsonify(res)
+
+    conn = get_db_connection()
+    try:
+        variants_map, _ = get_surah_variants_with_meta(conn, surah_id, include_qf=False)
+    finally:
+        conn.close()
+
+    local_entries = []
+    for q in QIRAAT:
+        qk = q['key']
+        for item in variants_map.get(qk, {}).get(ayah_id, []):
+            local_entries.append({'qiraa': qk, 'display_name': q['displayName'], **item})
+    return jsonify({
+        'available':   True,
+        'source':      'local',
+        'verse_key':   f'{surah_id}:{ayah_id}',
+        'junctures':   [],
+        'variants':    local_entries,
+    })
 
 
 # ── translations API ───────────────────────────────────────────────────────────

@@ -84,6 +84,12 @@ QF_RESCACHE_TTL_SEC      = 60 * 60 * 6
 QF_CHAPTER_CACHE_TTL_SEC = 60 * 60 * 3
 QF_PUBLIC_AUDIO_TTL_SEC  = 60 * 60 * 6
 
+QF_QIRAAT_SCOPE            = os.getenv('QF_QIRAAT_SCOPE', 'qiraat.read').strip() or 'qiraat.read'
+QF_QIRAAT_CACHE_TTL_SEC    = int(os.getenv('QF_QIRAAT_CACHE_TTL_SEC', str(60 * 60 * 6)))
+QF_QIRAAT_NEGATIVE_TTL_SEC = int(os.getenv('QF_QIRAAT_NEGATIVE_TTL_SEC', str(60 * 15)))
+QF_QIRAAT_LANGUAGE         = os.getenv('QF_QIRAAT_LANGUAGE', 'ar').strip() or 'ar'
+QF_QIRAAT_TEXT_FIELD       = os.getenv('QF_QIRAAT_TEXT_FIELD', 'text_uthmani').strip() or 'text_uthmani'
+
 RATELIMIT_STORAGE_URI = os.getenv('RATELIMIT_STORAGE_URI', 'memory://').strip() or 'memory://'
 MAX_TRANSLATIONS_PER_REQUEST = int(os.getenv('MAX_TRANSLATIONS_PER_REQUEST', '12'))
 TRUST_PROXY_COUNT = int(os.getenv('TRUST_PROXY_COUNT', '0'))
