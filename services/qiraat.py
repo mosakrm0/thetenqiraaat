@@ -24,6 +24,21 @@ from services.qf_qiraat import qf_get_chapter_variants
 logger = logging.getLogger(__name__)
 
 
+def _norm_basmala_word(w: str) -> str:
+    s = re.sub(r'[\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED\u0640]', '', w)
+    return s.replace('ٱ', 'ا').replace('أ', 'ا').replace('إ', 'ا')
+
+
+def clean_ayah_text(surah_id: int, ayah_num: int, text: str, strip_basmala: bool = False) -> str:
+    s = str(text or '').lstrip('\ufeff').strip()
+    s = re.sub(r'[\u00A0\s]+[٠-٩0-9۞۩]+$', '', s).strip()
+    if strip_basmala and ayah_num == 1 and surah_id not in (1, 9):
+        words = s.split()
+        if len(words) > 4 and [_norm_basmala_word(w) for w in words[:4]] == ['بسم', 'الله', 'الرحمن', 'الرحيم']:
+            s = ' '.join(words[4:]).strip()
+    return s
+
+
 def extract_ayahs(source: str, payload: dict) -> dict[int, str]:
     ayah_map: dict[int, str] = {}
     if not isinstance(payload, dict):
@@ -195,12 +210,15 @@ def get_surah_variants_with_meta(
     surah_id: int,
     qiraa_keys: list[str] | None = None,
     include_qf: bool = True,
+    separate_shared: bool = False,
 ) -> tuple[dict[str, dict[int, list[dict]]], dict]:
     """
     Return `({qiraa_key: {ayah_num: [variant_dict, ...]}}, qf_meta)`
     merging live Quran Foundation Qira'at v4 variants (when enabled) with
     local SQLite `qiraat_variants` (`curated` + `shatibiyyah_durrah`).
     """
+    if qiraa_keys:
+        qiraa_keys = list(dict.fromkeys(qiraa_keys))
     c = conn.cursor()
     if qiraa_keys:
         query_keys = [*qiraa_keys, '_all']
@@ -237,7 +255,7 @@ def get_surah_variants_with_meta(
             q_map = local_out.setdefault(row['qiraa'], {})
             q_map.setdefault(int(row['ayah']), []).append(item)
 
-    if all_notes:
+    if all_notes and not separate_shared:
         target_keys = qiraa_keys or [q['key'] for q in QIRAAT]
         for qk in target_keys:
             q_map = local_out.setdefault(qk, {})
@@ -248,6 +266,11 @@ def get_surah_variants_with_meta(
     qf_meta: dict = {'enabled': False, 'status': 'disabled'}
     if include_qf:
         qf_out, qf_meta = qf_get_chapter_variants(surah_id, qiraa_keys)
+    if separate_shared and all_notes:
+        qf_meta = {
+            **qf_meta,
+            'shared_variants': {str(k): v for k, v in sorted(all_notes.items())},
+        }
 
     merged: dict[str, dict[int, list[dict]]] = {}
     all_qiraa_keys = set(local_out) | set(qf_out)
@@ -359,21 +382,25 @@ def sync_ayah_map_from_github(conn: sqlite3.Connection) -> int:
             end_obj = boundary_obj.get('end')
             if isinstance(end_obj, dict):
                 word = str(end_obj.get('word') or '').strip()
-                for sys_name in end_obj.get('counted_by') or []:
-                    tuples.append((
+                tuples.extend(
+                    (
                         surah_num, ayah_num, str(sys_name).strip(), 'end', word,
                         f'تُعدّ «{word}» رأس آية في هذا العد' if word else '',
-                    ))
+                    )
+                    for sys_name in end_obj.get('counted_by') or []
+                )
 
             for internal_obj in boundary_obj.get('internal') or []:
                 if not isinstance(internal_obj, dict):
                     continue
                 word = str(internal_obj.get('word') or '').strip()
-                for sys_name in internal_obj.get('counted_by') or []:
-                    tuples.append((
+                tuples.extend(
+                    (
                         surah_num, ayah_num, str(sys_name).strip(), 'internal', word,
                         f'يُفصل عند «{word}» كرأس آية داخل الآية الكوفية' if word else '',
-                    ))
+                    )
+                    for sys_name in internal_obj.get('counted_by') or []
+                )
 
     if not tuples:
         return 0
@@ -399,8 +426,7 @@ def _norm_ar_search(text: str) -> str:
     s = s.replace('أ', 'ا').replace('إ', 'ا').replace('آ', 'ا').replace('ٱ', 'ا')
     s = s.replace('ى', 'ي').replace('ة', 'ه')
     s = re.sub(r'[^\w\s\u0600-\u06FF]', ' ', s)
-    s = re.sub(r'\s+', ' ', s).strip()
-    return s
+    return re.sub(r'\s+', ' ', s).strip()
 
 
 _SURAH_NAMES_NORM: dict[str, int] | None = None
@@ -424,12 +450,19 @@ def _get_surah_name_map() -> dict[str, int]:
     return _SURAH_NAMES_NORM
 
 
+def _has_ar_token(text: str, pat: str) -> bool:
+    return bool(re.search(rf'(?:^|\s)(?:و|ل|ف|ب|ك|لل)?{re.escape(pat)}(?:\s|$)', text))
+
+
 def _match_riwayat_in_note(note_text: str) -> list[str]:
     """Identify canonical riwayat keys referenced in an Arabic Qiraat farsh/usul note."""
-    norm = _norm_ar_search(note_text)
+    clean_note = re.sub(r'\([^)]*\)', ' ', str(note_text or ''))
+    norm = _norm_ar_search(clean_note)
     matched: set[str] = set()
 
-    if any(p in norm for p in ('لجميع القراء', 'لكل القراء', 'عند الجميع', 'اتفق القراء')):
+    if any(p in norm for p in ('لجميع القراء', 'لكل القراء', 'عند الجميع', 'اتفق القراء')) or any(
+        _has_ar_token(norm, p) for p in ('الباقون', 'الباقين', 'باقي القراء')
+    ):
         return ['_all']
 
     rawi_patterns = [
@@ -442,7 +475,7 @@ def _match_riwayat_in_note(note_text: str) -> list[str]:
         ('hisham',        ['هشام']),
         ('ibn_dhakwan',   ['ابن ذكوان', 'ذكوان']),
         ('shouba',        ['شعبه']),
-        ('hafs',          ['حفص']),
+        ('hafs',          ['حفص', 'حفصا']),
         ('khalaf_hamzah', ['خلف عن حمزه']),
         ('khallad',       ['خلاد']),
         ('harith',        ['ابو الحارث', 'ابي الحارث', 'الحارث']),
@@ -455,11 +488,11 @@ def _match_riwayat_in_note(note_text: str) -> list[str]:
         ('idris',         ['ادريس']),
     ]
     for key, pats in rawi_patterns:
-        if any(p in norm for p in pats):
+        if any((p in norm if ' ' in p else _has_ar_token(norm, p)) for p in pats):
             matched.add(key)
 
     # Generic الدوري (applies to both Abu Amr and Al-Kisa'i only if neither specific phrase matched)
-    if ('الدوري' in norm or 'دوري' in norm) and 'douri' not in matched and 'douri_kisai' not in matched:
+    if (_has_ar_token(norm, 'الدوري') or _has_ar_token(norm, 'دوري')) and 'douri' not in matched and 'douri_kisai' not in matched:
         matched.update(['douri', 'douri_kisai'])
 
     # Remove specific "rawi of imam" and "disagreement (بخلف)" phrases before matching whole-Imam patterns
@@ -494,9 +527,9 @@ def _match_riwayat_in_note(note_text: str) -> list[str]:
         (['البصريان'],                   ['douri', 'susi', 'ruways', 'rawh']),
     ]
     for pats, keys in group_patterns:
-        if any(p in group_norm for p in pats):
+        if any((p in group_norm if ' ' in p else _has_ar_token(group_norm, p)) for p in pats):
             matched.update(keys)
-    if re.search(r'(?:^|\s)العاشر(?:\s|$)', group_norm) or re.search(r'(?:^|\s)(?:و|ل)?خلف(?:\s|$)', group_norm):
+    if _has_ar_token(group_norm, 'العاشر') or _has_ar_token(group_norm, 'خلف'):
         matched.update(['ishaq', 'idris'])
 
     return sorted(matched)
@@ -513,14 +546,15 @@ def parse_qiraat_notes_pages(notes_payload: dict, quran_pages_payload: dict) -> 
         if not isinstance(p_obj, dict) or not p_obj.get('page'):
             continue
         p_num = int(p_obj['page'])
-        v_list = []
-        for v in p_obj.get('verses') or []:
-            if isinstance(v, dict) and v.get('chapter') and v.get('number'):
-                v_list.append((
-                    int(v['chapter']),
-                    int(v['number']),
-                    _norm_ar_search(v.get('text') or ''),
-                ))
+        v_list = [
+            (
+                int(v['chapter']),
+                int(v['number']),
+                _norm_ar_search(v.get('text') or ''),
+            )
+            for v in p_obj.get('verses') or []
+            if isinstance(v, dict) and v.get('chapter') and v.get('number')
+        ]
         if v_list:
             page_verses[p_num] = v_list
 
@@ -616,11 +650,13 @@ def parse_qiraat_notes_pages(notes_payload: dict, quran_pages_payload: dict) -> 
                 variant_text = '' if hafs_word else ('أصول القراءة' if rule_type == 'usul' else 'فرش الحروف')
 
                 for s_id, a_id in unique_coords:
-                    for rk in riwayat_keys:
-                        tuples.append((
+                    tuples.extend(
+                        (
                             s_id, a_id, rk, hafs_word, variant_text,
                             note_str, rule_type, 'shatibiyyah_durrah',
-                        ))
+                        )
+                        for rk in riwayat_keys
+                    )
 
     return tuples
 
