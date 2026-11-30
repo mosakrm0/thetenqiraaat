@@ -36,8 +36,8 @@
       <div class="os-brand-mini">الترجمات</div>
       <nav class="tabs" aria-label="أوضاع العرض">
         <a class="tab" href="/">الرئيسية</a>
-        <button class="tab active" type="button" id="tab-tr-mushaf" data-tab="mushaf">صفحة المصحف</button>
-        <button class="tab" type="button" id="tab-tr-compare" data-tab="compare">مقارنة جانبية</button>
+        <button class="tab active" type="button" id="tab-tr-mushaf" data-tab="mushaf" aria-pressed="true">صفحة المصحف</button>
+        <button class="tab" type="button" id="tab-tr-compare" data-tab="compare" aria-pressed="false">مقارنة جانبية</button>
         <a class="tab" href="/readings">القراءات</a>
         <a class="tab" href="/intro">فيديو تعريفي</a>
         <a class="tab" href="/feedback">تواصل</a>
@@ -46,7 +46,7 @@
     </header>
 
     <section id="qiraat-bar" aria-label="أدوات الترجمات">
-      <button class="qbar-toggle v-btn" type="button" id="qbar-toggle" aria-expanded="true">إخفاء الأدوات</button>
+      <button class="qbar-toggle v-btn" type="button" id="qbar-toggle" aria-controls="qiraat-bar" aria-expanded="true">إخفاء الأدوات</button>
       <div class="q-controls-row">
         <div class="tr-filter-wrap">
           <select id="tr-lang-filter" class="tr-lang-select" aria-label="تصفية حسب اللغة">
@@ -87,9 +87,10 @@
           <span id="tr-picker-title">قائمة الترجمات المتاحة</span>
           <button type="button" class="v-btn" id="tr-picker-close">إغلاق</button>
         </div>
-        <div class="tr-listbox" id="tr-chips" role="listbox" aria-label="قائمة الترجمات">
+        <div class="tr-listbox" id="tr-chips" role="listbox" aria-multiselectable="true" aria-label="قائمة الترجمات">
           <div class="tr-more-hint" style="padding:12px">جاري تحميل قائمة الترجمات...</div>
         </div>
+        <div id="tr-picker-more" class="tr-more-hint" style="display:none;padding:6px 12px"></div>
       </div>
     </section>
 

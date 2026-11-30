@@ -6,6 +6,7 @@ Caches KFGQPC full-Quran JSON downloads in memory so each dataset is fetched
 at most once per run instead of 114 times.
 """
 import argparse
+import json
 import logging
 import sys
 import time
@@ -16,7 +17,7 @@ from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
 sys.path.insert(0, str(Path(__file__).parent))
-from config import DB_PATH, KFGQPC_JSON_URLS, QIRAAT
+from config import DATA_DIR, DB_PATH, KFGQPC_JSON_URLS, QIRAAT
 from db import (
     get_db_connection,
     init_db,
@@ -131,8 +132,20 @@ def fetch_qiraa_ayahs(session, surah, qiraa, kfgqpc_cache: dict):
     return fetch_alquran(session, surah, qiraa['textId'])
 
 
+def _load_expected_surah_counts() -> dict[int, int]:
+    path = DATA_DIR / 'surahs.json'
+    if not path.exists():
+        return {}
+    try:
+        items = json.loads(path.read_text(encoding='utf-8'))
+        return {int(s['number']): int(s['numberOfAyahs']) for s in items}
+    except (KeyError, OSError, TypeError, ValueError):
+        return {}
+
+
 def seed(start_surah=1, end_surah=114, pause=0.1, qiraa_filter: set[str] | None = None, force: bool = False):
     kfgqpc_cache: dict = {}
+    kufi_counts = _load_expected_surah_counts()
     conn = get_db_connection(DB_PATH)
     try:
         c = conn.cursor()
@@ -148,7 +161,14 @@ def seed(start_surah=1, end_surah=114, pause=0.1, qiraa_filter: set[str] | None 
                 for surah in range(start_surah, end_surah + 1):
                     if not force:
                         c.execute('SELECT COUNT(*) FROM ayahs WHERE surah = ? AND qiraa = ?', (surah, q['key']))
-                        if c.fetchone()[0] > 0:
+                        existing_cnt = c.fetchone()[0]
+                        if q['source'] == 'kfgqpc' and q['textId'] in kfgqpc_cache:
+                            expected_cnt = len(kfgqpc_cache[q['textId']].get(surah, {}))
+                        elif q.get('countingSystem') == 'kufi':
+                            expected_cnt = kufi_counts.get(surah, 0)
+                        else:
+                            expected_cnt = 0
+                        if (expected_cnt > 0 and existing_cnt >= expected_cnt) or (expected_cnt == 0 and existing_cnt > 0):
                             continue
 
                     try:

@@ -35,7 +35,11 @@ from services.audio import (
     qf_public_get_chapter_audio_map,
     resolve_surah_audio,
 )
-from services.http_client import get_http_session, is_allowed_audio_url
+from services.http_client import (
+    get_http_session,
+    get_proxy_http_session,
+    is_allowed_audio_url,
+)
 from services.qf_qiraat import (
     qf_get_juncture_detail,
     qf_get_verse_matrix,
@@ -43,6 +47,7 @@ from services.qf_qiraat import (
     qf_qiraat_status,
 )
 from services.qiraat import (
+    clean_ayah_text,
     fetch_external_and_store,
     get_surah_count_notes,
     get_surah_variants_with_meta,
@@ -122,10 +127,24 @@ def _apply_security_and_compression(response: Response) -> Response:
     return response
 
 
+@app.errorhandler(400)
+def _handle_400(err):
+    if request.path.startswith('/api/'):
+        return jsonify({'error': 'Bad request'}), 400
+    return err
+
+
 @app.errorhandler(404)
 def _handle_404(err):
     if request.path.startswith('/api/'):
         return jsonify({'error': 'Not found'}), 404
+    return err
+
+
+@app.errorhandler(405)
+def _handle_405(err):
+    if request.path.startswith('/api/'):
+        return jsonify({'error': 'Method not allowed'}), 405
     return err
 
 
@@ -154,19 +173,7 @@ __all__ = [
 ]
 
 
-def _norm_basmala_word(w: str) -> str:
-    s = re.sub(r'[\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED\u0640]', '', w)
-    return s.replace('ٱ', 'ا').replace('أ', 'ا').replace('إ', 'ا')
-
-
-def _clean_ayah_text(surah_id: int, ayah_num: int, text: str, strip_basmala: bool = False) -> str:
-    s = str(text or '').lstrip('\ufeff').strip()
-    s = re.sub(r'[\u00A0\s]+[٠-٩0-9۞۩]+$', '', s).strip()
-    if strip_basmala and ayah_num == 1 and surah_id not in (1, 9):
-        words = s.split()
-        if len(words) > 4 and [_norm_basmala_word(w) for w in words[:4]] == ['بسم', 'الله', 'الرحمن', 'الرحيم']:
-            s = ' '.join(words[4:]).strip()
-    return s
+_clean_ayah_text = clean_ayah_text
 
 
 def _align_fatiha_ayahs(ayahs: dict[int, str]) -> dict[int, str]:
@@ -199,7 +206,7 @@ def _skel_word(word: str) -> str:
     s = re.sub(r'[\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED\u0640\u00A0\u200C\u200D\ufeff]', '', word)
     s = re.sub(r'[٠-٩0-9۞۩]+', '', s)
     s = s.replace('ٱ', 'ا').replace('أ', 'ا').replace('إ', 'ا').replace('آ', 'ا')
-    s = s.replace('ى', 'ي').replace('ة', 'ه').replace('ؤ', 'و').replace('ئ', 'ي').replace('ء', '')
+    s = s.replace('ى', 'ي').replace('ے', 'ي').replace('ة', 'ه').replace('ؤ', 'و').replace('ئ', 'ي').replace('ء', '')
     return re.sub(r'[^ا-ي]', '', s)
 
 
@@ -209,7 +216,13 @@ def _needs_kufi_alignment(hafs_cleaned: dict[int, str], q_cleaned: dict[int, str
     for k, h_txt in hafs_cleaned.items():
         hs = {_skel_word(w) for w in h_txt.split()} - {''}
         qs = {_skel_word(w) for w in q_cleaned.get(k, '').split()} - {''}
-        if hs and qs and (len(hs & qs) / max(len(hs), len(qs))) < 0.35:
+        if not hs or not qs:
+            continue
+        if len(hs) == 1 and len(qs) == 1:
+            h1, q1 = next(iter(hs)), next(iter(qs))
+            if h1 == q1 or h1[:2] == q1[:2] or (len(h1) >= 2 and h1 in q1) or (len(q1) >= 2 and q1 in h1):
+                continue
+        if (len(hs & qs) / max(len(hs), len(qs))) < 0.35:
             return True
     return False
 
@@ -372,6 +385,13 @@ def _load_surahs_list() -> list[dict]:
     return _SURAHS_CACHE
 
 
+@app.route('/healthz')
+@limiter.exempt
+def healthz():
+    """Lightweight liveness probe for container orchestrators."""
+    return jsonify({'status': 'ok'})
+
+
 # ── qiraat API ─────────────────────────────────────────────────────────────────
 @app.route('/api/surahs')
 def get_surahs():
@@ -398,11 +418,12 @@ def get_surah(surah_id):
         return jsonify({'error': 'Invalid Surah'}), 400
 
     q_param = (request.args.get('qiraat') or '').strip()
+    compact = (request.args.get('compact') or '').strip().lower() in ('1', 'true', 'yes')
     if q_param:
-        requested_keys = [
+        requested_keys = list(dict.fromkeys(
             k for k in (x.strip().lower() for x in q_param.split(','))
             if k in QIRAAT_BY_KEY
-        ]
+        ))
         if not requested_keys:
             return jsonify({'error': 'No valid qiraat keys requested'}), 400
     else:
@@ -442,7 +463,9 @@ def get_surah(surah_id):
         )
         rows = c.fetchall()
 
-        variants_map, qf_meta = get_surah_variants_with_meta(conn, surah_id, requested_keys)
+        variants_map, qf_meta = get_surah_variants_with_meta(
+            conn, surah_id, requested_keys, separate_shared=compact,
+        )
         count_notes_map = get_surah_count_notes(conn, surah_id, requested_keys)
     finally:
         conn.close()
@@ -549,8 +572,7 @@ def get_surah(surah_id):
             for v in items
         )
 
-        result[key] = {
-            'ayahs':           arr,
+        entry = {
             'fallback':        bool(q.get('fallback', False)),
             'text_tier':       q.get('textTier', 'hafs_fallback'),
             'font_family':     q.get('fontFamily', "'Amiri Quran','Amiri',serif"),
@@ -561,8 +583,24 @@ def get_surah(surah_id):
             'variants':        {str(k): v for k, v in q_variants.items()},
             'count_notes':     {str(k): v for k, v in q_count_notes.items()},
         }
+        if (
+            compact
+            and surah_id > 1
+            and q.get('fallback')
+            and ayahs is hafs_ayahs
+            and 'hafs' in requested_set
+            and len(arr) == len(hafs_ayahs)
+        ):
+            entry['uses_hafs_ayahs'] = True
+        else:
+            entry['ayahs'] = arr
+        result[key] = entry
 
-    return jsonify({'data': result, 'meta': {'surah': surah_id, 'max_ayah': max_ayah, 'qf_qiraat': qf_meta}})
+    shared_variants = qf_meta.pop('shared_variants', None) if isinstance(qf_meta, dict) else None
+    meta_out = {'surah': surah_id, 'max_ayah': max_ayah, 'qf_qiraat': qf_meta}
+    if compact and shared_variants:
+        meta_out['shared_variants'] = shared_variants
+    return jsonify({'data': result, 'meta': meta_out})
 
 
 @app.route('/api/qiraat/status')
@@ -603,8 +641,10 @@ def qiraat_verse_matrix(surah_id, ayah_id):
     local_entries = []
     for q in QIRAAT:
         qk = q['key']
-        for item in variants_map.get(qk, {}).get(ayah_id, []):
-            local_entries.append({'qiraa': qk, 'display_name': q['displayName'], **item})
+        local_entries.extend(
+            {'qiraa': qk, 'display_name': q['displayName'], **item}
+            for item in variants_map.get(qk, {}).get(ayah_id, [])
+        )
     return jsonify({
         'available':   True,
         'source':      'local',
@@ -749,7 +789,7 @@ def everyayah_translation_surah_map():
 
 # ── audio API ──────────────────────────────────────────────────────────────────
 _VALID_RECITER_RE = re.compile(r'^(?:quranpedia|everyayah|qf_public|qdc_chapter|mp3quran):\d+$')
-_VALID_RANGE_RE = re.compile(r'^bytes=\d*-\d*(?:,\s*\d*-\d*)*$')
+_VALID_RANGE_RE = re.compile(r'^bytes=(?:\d+-\d*|-\d+)$')
 _ALLOWED_AUDIO_MIME_PREFIXES = (
     'audio/',
 )
@@ -865,13 +905,13 @@ def audio_proxy():
     if range_hdr and _VALID_RANGE_RE.match(range_hdr):
         req_headers['Range'] = range_hdr
 
-    session = get_http_session()
+    session = get_proxy_http_session()
     try:
         upstream = session.get(
             url,
             headers=req_headers,
             stream=True,
-            timeout=REQUEST_TIMEOUT,
+            timeout=(5.0, REQUEST_TIMEOUT),
             allow_redirects=False,
         )
     except requests.RequestException as exc:

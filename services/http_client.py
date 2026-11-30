@@ -151,11 +151,13 @@ class SafeDiskCache:
 
 
 _http_session: requests.Session | None = None
+_proxy_http_session: requests.Session | None = None
 _http_session_lock = threading.Lock()
 _cache = SafeDiskCache(CACHE_DIR)
 atexit.register(_cache.close)
 
 _MP3QURAN_SUBDOMAIN_RE = re.compile(r'^(?:server\d{1,3}|cdn|download|verse)\.mp3quran\.net$')
+_ALLOWED_AUDIO_EXTENSIONS = ('.mp3', '.ogg', '.m4a', '.opus', '.wav', '.aac', '.flac')
 
 
 def get_cache() -> SafeDiskCache:
@@ -183,7 +185,32 @@ def get_http_session() -> requests.Session:
         return s
 
 
+def get_proxy_http_session() -> requests.Session:
+    """Return a shared HTTP session with retries disabled for streaming audio proxy requests."""
+    global _proxy_http_session
+    if _proxy_http_session is not None:
+        return _proxy_http_session
+    with _http_session_lock:
+        if _proxy_http_session is not None:
+            return _proxy_http_session
+        adapter = HTTPAdapter(max_retries=Retry(total=0), pool_connections=20, pool_maxsize=20)
+        s = requests.Session()
+        s.mount('https://', adapter)
+        _proxy_http_session = s
+        return s
+
+
+def _has_control_chars(text: str) -> bool:
+    return any(ord(ch) < 32 or ord(ch) == 127 for ch in text)
+
+
 def is_allowed_audio_url(url: str) -> bool:
+    if not isinstance(url, str) or not url or _has_control_chars(url):
+        return False
+    url_once = unquote(url)
+    url_twice = unquote(url_once)
+    if _has_control_chars(url_once) or _has_control_chars(url_twice):
+        return False
     try:
         parsed = urlparse(url)
         port = parsed.port
@@ -195,17 +222,22 @@ def is_allowed_audio_url(url: str) -> bool:
         return False
     if port not in (None, 443):
         return False
+    if parsed.query or parsed.fragment:
+        return False
     raw_path = parsed.path or ''
     decoded = unquote(unquote(raw_path))
     if '\\' in raw_path or '\\' in decoded:
+        return False
+    if not decoded.lower().endswith(_ALLOWED_AUDIO_EXTENSIONS):
         return False
     for p in (raw_path, decoded):
         for seg in p.split('/'):
             if seg == '..' or seg.startswith('..;') or '..' in seg.split(';'):
                 return False
-    host = (parsed.hostname or '').lower().strip('.')
-    if not host:
+    raw_host = (parsed.hostname or '').lower()
+    if not raw_host or raw_host.endswith('.'):
         return False
+    host = raw_host
 
     # Reject raw IP addresses (SSRF guard)
     try:

@@ -19,7 +19,7 @@ from services.audio import (
     everyayah_get_recitations_payload,
 )
 from services.http_client import get_cache, get_http_session
-from services.qiraat import fetch_kfgqpc_ayahs
+from services.qiraat import clean_ayah_text, fetch_kfgqpc_ayahs
 
 logger = logging.getLogger(__name__)
 _SAFE_EDITION_RE = re.compile(r'^[a-zA-Z0-9._-]+$')
@@ -288,11 +288,6 @@ def fetch_fawaz_edition_ayahs(surah_id: int, edition: str) -> tuple[dict[int, st
     return ayah_map, None
 
 
-def _norm_basmala_word(w: str) -> str:
-    s = re.sub(r'[\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED\u0640]', '', w)
-    return s.replace('ٱ', 'ا').replace('أ', 'ا').replace('إ', 'ا')
-
-
 def _fetch_local_hafs_ayahs(surah_id: int) -> dict[int, str]:
     try:
         conn = get_db_connection()
@@ -308,12 +303,7 @@ def _fetch_local_hafs_ayahs(surah_id: int) -> dict[int, str]:
     out: dict[int, str] = {}
     for r in rows:
         a = int(r['ayah'])
-        txt = str(r['text'] or '').lstrip('\ufeff').strip()
-        txt = re.sub(r'[\u00A0\s]+[٠-٩0-9۞۩]+$', '', txt).strip()
-        if a == 1 and surah_id not in (1, 9):
-            words = txt.split()
-            if len(words) > 4 and [_norm_basmala_word(w) for w in words[:4]] == ['بسم', 'الله', 'الرحمن', 'الرحيم']:
-                txt = ' '.join(words[4:]).strip()
+        txt = clean_ayah_text(surah_id, a, r['text'], strip_basmala=True)
         if txt:
             out[a] = txt
     return out
@@ -360,6 +350,7 @@ def unified_translations_catalog() -> list[dict]:
                 out[lang] = tr
         return out
 
+    had_error = False
     with concurrent.futures.ThreadPoolExecutor(max_workers=3) as executor:
         fut_ea = executor.submit(_load_everyayah)
         fut_aq = executor.submit(alquran_translation_editions)
@@ -368,14 +359,17 @@ def unified_translations_catalog() -> list[dict]:
         try:
             everyayah_by_lang = fut_ea.result()
         except (concurrent.futures.CancelledError, requests.RequestException, RuntimeError, TypeError, ValueError) as exc:
+            had_error = True
             logger.warning('everyayah translation catalog failed: %s', exc)
         try:
             all_editions.extend(fut_aq.result())
         except (concurrent.futures.CancelledError, requests.RequestException, RuntimeError, TypeError, ValueError) as exc:
+            had_error = True
             logger.warning('alquran translation catalog failed: %s', exc)
         try:
             all_editions.extend(fut_fw.result())
         except (concurrent.futures.CancelledError, requests.RequestException, RuntimeError, TypeError, ValueError) as exc:
+            had_error = True
             logger.warning('fawaz translation catalog failed: %s', exc)
 
     _LANG_PRIORITY = {
@@ -390,8 +384,7 @@ def unified_translations_catalog() -> list[dict]:
     }
 
     def _norm_author(val: str) -> str:
-        s = re.sub(r'[^a-z0-9\u0600-\u06FF]+', '', str(val or '').lower())
-        return s
+        return re.sub(r'[^a-z0-9\u0600-\u06FF]+', '', str(val or '').lower())
 
     seen_keys = {'hafs_ar_text'}
     seen_authors: set[tuple[str, str]] = set()
@@ -425,7 +418,8 @@ def unified_translations_catalog() -> list[dict]:
         ),
     )
     if len(catalog) > 1:
-        cache.set('unified_translations_catalog_v2', catalog, expire=TRANSLATIONS_CACHE_TTL_SEC)
+        ttl = 180 if had_error else TRANSLATIONS_CACHE_TTL_SEC
+        cache.set('unified_translations_catalog_v2', catalog, expire=ttl)
     return catalog
 
 
@@ -451,8 +445,18 @@ def fetch_translations_for_surah(surah_id: int, req_keys: list[str]) -> tuple[di
             err = None
             if not ayahs:
                 ayahs, err = fetch_kfgqpc_ayahs(get_http_session(), surah_id, 'hafs')
+                if ayahs:
+                    ayahs = {
+                        a: clean_ayah_text(surah_id, a, t, strip_basmala=True)
+                        for a, t in ayahs.items()
+                    }
             if not ayahs:
                 ayahs, err = fetch_alquran_edition_ayahs(surah_id, 'quran-uthmani')
+                if ayahs:
+                    ayahs = {
+                        a: clean_ayah_text(surah_id, a, t, strip_basmala=True)
+                        for a, t in ayahs.items()
+                    }
         elif source == 'alquran':
             ayahs, err = fetch_alquran_edition_ayahs(surah_id, str(meta.get('edition') or ''))
         elif source == 'fawaz':

@@ -172,8 +172,8 @@ class TestAppRoutes(unittest.TestCase):
         tuples = parse_qiraat_notes_pages(notes, pages)
         # Ayah 1 of 112 must have ZERO variants
         self.assertFalse(any(t[0] == 112 and t[1] == 1 for t in tuples))
-        # كفوا must be on (112, 4)
-        self.assertTrue(any(t[0] == 112 and t[1] == 4 and t[2] == 'hafs' for t in tuples))
+        # كفوا must be on (112, 4) and mapped to '_all' because of والباقون
+        self.assertTrue(any(t[0] == 112 and t[1] == 4 and t[2] == '_all' for t in tuples))
         # الناس must be on (114, 1) ONLY for douri
         nas_tuples = [t for t in tuples if t[0] == 114 and t[1] == 1]
         self.assertEqual({t[2] for t in nas_tuples}, {'douri'})
@@ -243,9 +243,9 @@ class TestAppRoutes(unittest.TestCase):
         mock_resp.status_code = 200
         mock_resp.headers = {'Content-Length': '4', 'Content-Type': 'audio/mpeg'}
         mock_resp.iter_content.return_value = [b'ID3\x03']
-        with patch('services.http_client._http_session') as mock_sess:
+        with patch('services.http_client._proxy_http_session') as mock_sess:
             mock_sess.get.return_value = mock_resp
-            with patch('app.get_http_session', return_value=mock_sess):
+            with patch('app.get_proxy_http_session', return_value=mock_sess):
                 resp = self.client.get('/api/audio-proxy?url=https://cdn.mp3quran.net/test/001.mp3')
                 self.assertEqual(resp.status_code, 200)
                 self.assertEqual(resp.data, b'ID3\x03')
@@ -254,7 +254,7 @@ class TestAppRoutes(unittest.TestCase):
         big_resp = MagicMock()
         big_resp.status_code = 200
         big_resp.headers = {'Content-Length': str(60 * 1024 * 1024)}
-        with patch('app.get_http_session') as mock_get_sess:
+        with patch('app.get_proxy_http_session') as mock_get_sess:
             mock_get_sess.return_value.get.return_value = big_resp
             resp = self.client.get('/api/audio-proxy?url=https://everyayah.com/data/x/001001.mp3')
             self.assertEqual(resp.status_code, 413)
@@ -349,7 +349,7 @@ class TestAppRoutes(unittest.TestCase):
         r206.status_code = 206
         r206.headers = {'Content-Length': '4', 'Content-Type': 'audio/mpeg', 'Content-Range': 'bytes 0-3/100'}
         r206.iter_content.return_value = [b'ID3\x03']
-        with patch('app.get_http_session') as gs:
+        with patch('app.get_proxy_http_session') as gs:
             gs.return_value.get.return_value = r206
             resp206 = self.client.get('/api/audio-proxy?url=https://everyayah.com/data/001001.mp3', headers={'Range': 'bytes=0-3'})
             self.assertEqual(resp206.status_code, 206)
@@ -365,7 +365,7 @@ class TestAppRoutes(unittest.TestCase):
             mock_resp.status_code = status
             mock_resp.headers = hdrs
             mock_resp.iter_content.return_value = [b'<html>x</html>']
-            with patch('app.get_http_session') as gs:
+            with patch('app.get_proxy_http_session') as gs:
                 gs.return_value.get.return_value = mock_resp
                 resp = self.client.get('/api/audio-proxy?url=https://everyayah.com/data/001001.mp3')
                 self.assertEqual(resp.status_code, 502)
@@ -482,6 +482,89 @@ class TestAppRoutes(unittest.TestCase):
             self.assertTrue(got_429, 'Expected 429 JSON response when rate limit exceeded')
         finally:
             app_mod.limiter.enabled = False
+
+    def test_qa_remediations_api_security_compact_and_matcher(self):
+        # QA-001: Duplicate ?qiraat= keys deduplicated (no SQLite variable limit crash)
+        q_dups = ','.join(['hafs'] * 2500)
+        r_dup = self.client.get(f'/api/surah/1?qiraat={q_dups}')
+        self.assertEqual(r_dup.status_code, 200)
+        self.assertIn('hafs', r_dup.get_json()['data'])
+
+        # QA-002: Parenthesized Quranic words ignored; والباقون mapped to _all
+        from services.qiraat import _match_riwayat_in_note
+        self.assertEqual(_match_riwayat_in_note('قرأ نافع (روح القدس) بضم الراء'), ['qaloon', 'warsh'])
+        self.assertEqual(_match_riwayat_in_note('٧١ـ (يعقوب): حفص وحمزة وابن عامر بفتح الياء والباقون بضمها.'), ['_all'])
+        self.assertEqual(_match_riwayat_in_note('٦ـ (بزينة الكواكب): شعبة بتنوين (بزينة) وحفص بتنوين (بزينة)'), ['hafs', 'shouba'])
+        self.assertEqual(_match_riwayat_in_note('٨٩ - (فروح): رويس بضم الراء والباقون بفتحها.'), ['_all'])
+
+        # QA-004: ?compact=1 omits fallback ayahs on surah > 1 and separates shared_variants
+        conn = db_mod.get_db_connection(self.tmp_db)
+        try:
+            conn.execute("INSERT OR REPLACE INTO ayahs (surah, ayah, qiraa, text) VALUES (2, 1, 'hafs', 'الٓمٓ')")
+            conn.execute("INSERT OR IGNORE INTO qiraat_variants (surah, ayah, qiraa, hafs_word, variant_text, note) VALUES (2, 1, '_all', 'الم', '', 'لجميع القراء')")
+            conn.commit()
+        finally:
+            conn.close()
+        r_cmp = self.client.get('/api/surah/2?qiraat=hafs,hisham&compact=1').get_json()
+        self.assertTrue(r_cmp['data']['hisham'].get('uses_hafs_ayahs'))
+        self.assertNotIn('ayahs', r_cmp['data']['hisham'])
+        self.assertIn('1', r_cmp['meta'].get('shared_variants', {}))
+
+        # QA-010: Strict audio URL validation & Range header check
+        self.assertFalse(app_mod.is_allowed_audio_url('https://everyayah.com/data/a.mp3%0d%0aX-Injected:1'))
+        self.assertFalse(app_mod.is_allowed_audio_url('https://everyayah.com./data/a.mp3'))
+        self.assertFalse(app_mod.is_allowed_audio_url('https://everyayah.com/data/recitations.js'))
+        self.assertTrue(app_mod.is_allowed_audio_url('https://everyayah.com/data/001001.mp3'))
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_resp.headers = {'Content-Length': '4', 'Content-Type': 'audio/mpeg'}
+        mock_resp.iter_content.return_value = [b'ID3\x03']
+        with patch('app.get_proxy_http_session') as gs:
+            gs.return_value.get.return_value = mock_resp
+            self.client.get('/api/audio-proxy?url=https://everyayah.com/data/001001.mp3', headers={'Range': 'bytes=-'})
+            self.assertEqual(gs.return_value.get.call_args.kwargs.get('headers'), {})
+
+        # QA-019: JSON 405 on /api/* and /healthz liveness
+        r_405 = self.client.post('/api/surah/1')
+        self.assertEqual(r_405.status_code, 405)
+        self.assertEqual(r_405.content_type, 'application/json')
+        r_hz = self.client.get('/healthz')
+        self.assertEqual(r_hz.status_code, 200)
+        self.assertEqual(r_hz.get_json(), {'status': 'ok'})
+
+    def test_db_migration_v3_to_v4_and_frontend_invariants(self):
+        # Simulate a v3 database with NULLs and false-positive shatibiyyah_durrah rows
+        import sqlite3
+        v3_db = Path(self.tmpdir.name) / 'v3.db'
+        conn = sqlite3.connect(str(v3_db))
+        conn.execute('CREATE TABLE ayahs (id INTEGER PRIMARY KEY AUTOINCREMENT, surah INTEGER NOT NULL, ayah INTEGER NOT NULL, qiraa TEXT NOT NULL, text TEXT NOT NULL, UNIQUE(surah, ayah, qiraa))')
+        conn.execute('CREATE TABLE qiraat_variants (id INTEGER PRIMARY KEY AUTOINCREMENT, surah INTEGER NOT NULL, ayah INTEGER NOT NULL, qiraa TEXT NOT NULL, hafs_word TEXT, variant_text TEXT NOT NULL, note TEXT, rule_type TEXT DEFAULT "farsh", source TEXT DEFAULT "curated", UNIQUE(surah, ayah, qiraa, hafs_word, variant_text, note))')
+        conn.execute('CREATE TABLE ayah_count_notes (id INTEGER PRIMARY KEY AUTOINCREMENT, surah INTEGER NOT NULL, kufi_ayah INTEGER NOT NULL, counting_system TEXT NOT NULL, boundary_type TEXT NOT NULL, anchor_word TEXT, note TEXT, UNIQUE(surah, kufi_ayah, counting_system, boundary_type, anchor_word))')
+        conn.execute("INSERT INTO qiraat_variants (surah, ayah, qiraa, hafs_word, variant_text, note, source) VALUES (56, 89, 'rawh', 'فروح', '', '٨٩ - (فروح): رويس بضم الراء والباقون بفتحها.', 'shatibiyyah_durrah')")
+        conn.execute('PRAGMA user_version = 3')
+        conn.commit()
+        conn.close()
+
+        db_mod.init_db(v3_db)
+        c2 = db_mod.get_db_connection(v3_db)
+        try:
+            self.assertEqual(c2.execute('PRAGMA user_version').fetchone()[0], 4)
+            rows = c2.execute("SELECT qiraa FROM qiraat_variants WHERE surah=56 AND ayah=89 AND source='shatibiyyah_durrah'").fetchall()
+            self.assertEqual([r['qiraa'] for r in rows], ['_all'])
+            idx_names = {r['name'] for r in c2.execute("SELECT name FROM sqlite_master WHERE type='index'")}
+            self.assertIn('idx_variants_surah_qiraa_ayah', idx_names)
+            self.assertIn('idx_count_notes_surah_ayah', idx_names)
+        finally:
+            c2.close()
+
+        root = Path(config.BASE_DIR)
+        sc_js = (root / 'static' / 'script.js').read_text(encoding='utf-8')
+        tr_js = (root / 'static' / 'translations.js').read_text(encoding='utf-8')
+        css = (root / 'static' / 'style.css').read_text(encoding='utf-8')
+        self.assertIn('a._stopped', sc_js)
+        self.assertIn('mushaf-reciters-slot', sc_js)
+        self.assertIn('a._stopped', tr_js)
+        self.assertNotIn('#E6F4F4', css)
 
 
 class TestRealQuranDbInvariants(unittest.TestCase):

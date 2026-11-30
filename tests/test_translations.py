@@ -107,6 +107,33 @@ class TestTranslationsService(unittest.TestCase):
             self.assertEqual(aq_items, [])
             self.assertEqual(fw_items, [])
 
+    def test_partial_catalog_failure_uses_short_ttl(self):
+        self.cache.set('everyayah_recitations', {'ayahCount': [7]}, expire=3600)
+        self.cache.set('alquran_translations', [
+            {'key': 'alquran:en.sahih', 'source': 'alquran', 'edition': 'en.sahih', 'name': 'Sahih', 'englishName': 'Sahih', 'language': 'en', 'direction': 'ltr', 'mode': 'ayah-text'},
+        ], expire=3600)
+        with patch('services.translations.fawaz_translation_editions', side_effect=RuntimeError('fawaz down')):
+            items = tr_svc.unified_translations_catalog()
+        self.assertTrue(len(items) >= 2)
+        row = self.cache._conn.execute(
+            "SELECT expires_at FROM cache_entries WHERE key='unified_translations_catalog_v2'"
+        ).fetchone()
+        self.assertIsNotNone(row)
+        import time
+        self.assertLess(row[0] - time.time(), 300)
+
+    def test_hafs_ar_text_fallback_cleans_basmala_and_ornaments(self):
+        self.cache.set('everyayah_recitations', {'ayahCount': [4]}, expire=3600)
+        self.cache.set('alquran_translations', [], expire=3600)
+        self.cache.set('fawaz_editions_v2', [], expire=3600)
+        with patch('services.translations._fetch_local_hafs_ayahs', return_value={}), \
+             patch('services.translations.fetch_kfgqpc_ayahs', return_value=({1: '\ufeffبِسْمِ ٱللَّهِ ٱلرَّحْمَـٰنِ ٱلرَّحِيمِ قُلْ هُوَ ٱللَّهُ أَحَدٌ\xa0١'}, None)):
+            data, max_ayah = tr_svc.fetch_translations_for_surah(112, ['hafs_ar_text'])
+        self.assertEqual(max_ayah, 4)
+        txt = data['hafs_ar_text']['ayahs'][0]['text']
+        self.assertTrue(txt.startswith('قُلْ هُوَ'))
+        self.assertFalse(txt.endswith('١'))
+
 
 if __name__ == '__main__':
     unittest.main()

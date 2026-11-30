@@ -164,10 +164,13 @@ def _match_reader_to_imam(reader: dict) -> str | None:
         return None
     blob = ' '.join(
         str(reader.get(k) or '')
-        for k in ('slug', 'name', 'arabic_name', 'translated_name', 'abbreviation')
+        for k in ('slug', 'name', 'arabic_name', 'abbreviation')
     )
-    if isinstance(reader.get('translated_name'), dict):
-        blob += ' ' + str(reader['translated_name'].get('name') or '')
+    t_name = reader.get('translated_name')
+    if isinstance(t_name, dict):
+        blob += ' ' + str(t_name.get('name') or '')
+    elif isinstance(t_name, str):
+        blob += ' ' + t_name
     norm = _norm_label(blob)
 
     if any(p in norm for p in ('khalaf al ashir', 'khalaf ashir', 'al bazzar', 'خلف العاشر', 'خلف البزار', 'العاشر')):
@@ -203,10 +206,13 @@ def _match_transmitter_to_qiraa(tx: dict, imam_key: str | None) -> str | None:
         return None
     blob = ' '.join(
         str(tx.get(k) or '')
-        for k in ('slug', 'name', 'arabic_name', 'translated_name', 'abbreviation')
+        for k in ('slug', 'name', 'arabic_name', 'abbreviation')
     )
-    if isinstance(tx.get('translated_name'), dict):
-        blob += ' ' + str(tx['translated_name'].get('name') or '')
+    t_name = tx.get('translated_name')
+    if isinstance(t_name, dict):
+        blob += ' ' + str(t_name.get('name') or '')
+    elif isinstance(t_name, str):
+        blob += ' ' + t_name
     norm = _norm_label(blob)
 
     # Disambiguate Al-Duri (Abu Amr vs Al-Kisa'i)
@@ -630,12 +636,17 @@ def qf_get_chapter_variants(
     }
 
 
-def _normalize_readings_detail(readings: list, reader_map: dict, tx_map: dict) -> list[dict]:
+def _normalize_readings_detail(
+    readings: list,
+    reader_map: dict,
+    tx_map: dict,
+    juncture_cells: list | None = None,
+) -> list[dict]:
     items = []
     for rd in readings or []:
         if not isinstance(rd, dict):
             continue
-        r_keys = _extract_reading_riwayat(rd, reader_map, tx_map)
+        r_keys = _extract_reading_riwayat(rd, reader_map, tx_map, juncture_cells)
         items.append({
             'id':               rd.get('id'),
             'text':             _extract_text(rd),
@@ -693,7 +704,12 @@ def qf_get_juncture_detail(juncture_id: int) -> dict:
         'verse_key':    str(juncture.get('verse_key') or ''),
         'text_uthmani': _extract_text(juncture),
         'explanation':  str(juncture.get('explanation') or '').strip(),
-        'readings':     _normalize_readings_detail(juncture.get('readings') or [], reader_map, tx_map),
+        'readings':     _normalize_readings_detail(
+            juncture.get('readings') or [],
+            reader_map,
+            tx_map,
+            juncture.get('cells') if isinstance(juncture.get('cells'), list) else None,
+        ),
         'attribution':  'Quran Foundation',
     }
     cache.set(cache_key, result, expire=config.QF_QIRAAT_CACHE_TTL_SEC)
@@ -748,7 +764,12 @@ def qf_get_verse_matrix(surah_id: int, ayah_id: int) -> dict:
             'word_position': word_pos,
             'text_uthmani':  _extract_text(j),
             'explanation':   str(j.get('explanation') or '').strip(),
-            'readings':      _normalize_readings_detail(j.get('readings') or [], reader_map, tx_map),
+            'readings':      _normalize_readings_detail(
+                j.get('readings') or [],
+                reader_map,
+                tx_map,
+                j.get('cells') if isinstance(j.get('cells'), list) else None,
+            ),
         })
 
     res = {

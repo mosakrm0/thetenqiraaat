@@ -177,6 +177,39 @@ class TestAudioService(unittest.TestCase):
         import time
         self.assertLess(row[0] - time.time(), 300)
 
+    def test_qf_private_chapter_audio_resolves_relative_urls(self):
+        with patch('services.audio.qf_api_get') as mock_get:
+            mock_get.return_value = {
+                'audio_files': [{'verse_key': '1:1', 'url': 'Alafasy/mp3/001001.mp3'}],
+                'pagination': {'total_pages': 1},
+            }
+            amap = audio_svc.qf_get_chapter_audio_map(object(), 7, 1)
+        self.assertEqual(amap[1], 'https://verses.quran.foundation/Alafasy/mp3/001001.mp3')
+
+    def test_list_reciters_survives_malformed_mp3quran_and_provider_errors(self):
+        self.cache.set('mp3quran_riwayat_ar', [{'id': 1, 'name': 'حفص عن عاصم'}], expire=3600)
+        self.cache.set('mp3quran_timing_read_ids', [], expire=3600)
+        self.cache.set('mp3quran_reciters_1', [{
+            'id': 1,
+            'name': 'Bad Reciter',
+            'moshaf': [{'id': 'bad_id', 'server': 'https://server8.mp3quran.net/a/', 'surah_total': 'N/A'}],
+        }], expire=3600)
+        self.cache.set('everyayah_recitations', {'ayahCount': [7]}, expire=3600)
+        with patch('services.audio.quranpedia_reciters_for_qiraa', side_effect=RuntimeError('boom')):
+            recs = audio_svc.list_reciters_for_qiraa('hafs', 1)
+        self.assertTrue(any(r['source'] == 'qf_public' for r in recs))
+
+    def test_mp3quran_and_qdc_negative_cache_on_error(self):
+        with patch('services.audio.get_http_session') as mock_sess:
+            mock_sess.return_value.get.side_effect = RuntimeError('timeout')
+            self.assertEqual(audio_svc.mp3quran_get_riwayat(), [])
+            self.assertEqual(audio_svc.mp3quran_get_riwayat(), [])
+            self.assertEqual(mock_sess.return_value.get.call_count, 1)
+
+            self.assertEqual(audio_svc.qdc_get_chapter_reciters_for_qiraa('hafs'), [])
+            self.assertEqual(audio_svc.qdc_get_chapter_reciters_for_qiraa('hafs'), [])
+            self.assertEqual(mock_sess.return_value.get.call_count, 2)
+
 
 if __name__ == '__main__':
     unittest.main()

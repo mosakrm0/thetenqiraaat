@@ -8,6 +8,7 @@ import time
 
 import requests
 
+import config
 import db as db_mod
 from config import (
     DATA_DIR,
@@ -20,9 +21,6 @@ from config import (
     QF_AUDIO_CDN_BASE,
     QF_AUTH_BASES,
     QF_CHAPTER_CACHE_TTL_SEC,
-    QF_CLIENT_ID,
-    QF_CLIENT_SECRET,
-    QF_ENV,
     QF_PUBLIC_API_BASE,
     QF_PUBLIC_AUDIO_TTL_SEC,
     QF_QIRAA_HINTS,
@@ -43,7 +41,20 @@ _qf_token_lock = threading.Lock()
 _qf_token = {'value': None, 'exp': 0.0}
 _SURAH_AYAH_COUNTS: dict[int, int] | None = None
 _QIRAA_AYAH_COUNTS: dict[tuple[str, int, str], int] = {}
+_qiraa_ayah_counts_lock = threading.Lock()
 _CACHE_MISS = object()
+
+
+def _safe_int(val, default: int | None = None) -> int | None:
+    if isinstance(val, bool):
+        return default
+    if isinstance(val, int):
+        return val
+    if isinstance(val, str):
+        s = val.strip()
+        if s.isdigit():
+            return int(s)
+    return default
 
 
 def get_surah_ayah_count(surah_id: int) -> int:
@@ -66,8 +77,10 @@ def get_qiraa_surah_ayah_count(surah_id: int, qiraa_key: str | None = None) -> i
     if not meta or meta.get('fallback') or meta.get('countingSystem') == 'kufi':
         return kufi_cnt
     cache_key = (str(db_mod.DB_PATH), int(surah_id), qiraa_key)
-    if cache_key in _QIRAA_AYAH_COUNTS:
-        return max(kufi_cnt, _QIRAA_AYAH_COUNTS[cache_key])
+    with _qiraa_ayah_counts_lock:
+        cached_max = _QIRAA_AYAH_COUNTS.get(cache_key)
+    if cached_max is not None:
+        return max(kufi_cnt, cached_max)
     db_max = 0
     try:
         conn = db_mod.get_db_connection()
@@ -83,7 +96,8 @@ def get_qiraa_surah_ayah_count(surah_id: int, qiraa_key: str | None = None) -> i
     except (OSError, sqlite3.Error):
         db_max = 0
     if db_max > 0:
-        _QIRAA_AYAH_COUNTS[cache_key] = db_max
+        with _qiraa_ayah_counts_lock:
+            _QIRAA_AYAH_COUNTS[cache_key] = db_max
     return max(kufi_cnt, db_max)
 
 
@@ -92,17 +106,16 @@ def _normalize_ar(text: str) -> str:
     s = re.sub(r'[\u064B-\u065F\u0670]', '', s)
     s = s.replace('أ', 'ا').replace('إ', 'ا').replace('آ', 'ا')
     s = s.replace('ى', 'ي').replace('ة', 'ه')
-    s = re.sub(r'\s+', ' ', s)
-    return s
+    return re.sub(r'\s+', ' ', s)
 
 
 # ── QF private API helpers (optional OAuth2) ──────────────────────────────────
 def qf_is_enabled() -> bool:
-    return bool(QF_CLIENT_ID and QF_CLIENT_SECRET)
+    return bool(config.QF_CLIENT_ID and config.QF_CLIENT_SECRET)
 
 
 def qf_env_key() -> str:
-    return 'prelive' if QF_ENV == 'prelive' else 'production'
+    return 'prelive' if config.QF_ENV == 'prelive' else 'production'
 
 
 def qf_auth_base_url() -> str:
@@ -121,7 +134,7 @@ def qf_request_token(session):
     resp = session.post(
         f"{qf_auth_base_url()}/oauth2/token",
         data={'grant_type': 'client_credentials', 'scope': QF_SCOPE},
-        auth=(QF_CLIENT_ID, QF_CLIENT_SECRET),
+        auth=(config.QF_CLIENT_ID, config.QF_CLIENT_SECRET),
         timeout=REQUEST_TIMEOUT,
     )
     resp.raise_for_status()
@@ -158,7 +171,7 @@ def qf_extract_list(payload, key: str) -> list:
 
 def qf_api_get(session, path: str, params=None, retry_401: bool = True):
     token = qf_get_token(session)
-    headers = {'x-auth-token': token, 'x-client-id': QF_CLIENT_ID}
+    headers = {'x-auth-token': token, 'x-client-id': config.QF_CLIENT_ID}
     url = f"{qf_api_base_url()}{path}"
     resp = session.get(url, params=params or {}, headers=headers, timeout=REQUEST_TIMEOUT)
     if resp.status_code == 401 and retry_401:
@@ -240,7 +253,7 @@ def _fetch_chapter_audio_map_paginated(fetch_fn, max_pages: int = 50) -> dict[in
             ayah_number = qf_parse_ayah_number(verse_key)
             audio_url = qf_extract_audio_file_url(item)
             if ayah_number and audio_url:
-                ayah_map[ayah_number] = audio_url
+                ayah_map[ayah_number] = _resolve_audio_url(audio_url)
         pagination = payload.get('pagination') if isinstance(payload, dict) else None
         total_pages = 1
         if isinstance(pagination, dict):
@@ -417,7 +430,7 @@ def quranpedia_reciters_for_qiraa(qiraa_key: str, surah_id: int) -> list[dict]:
             if isinstance(surahs_list, list) and surahs_list and surah_id not in surahs_list:
                 continue
             server = _normalize_server_url(item.get('server') or '')
-            rec_id = item.get('id')
+            rec_id = _safe_int(item.get('id'))
             if not (server and rec_id):
                 continue
             full_id = f'quranpedia:{rec_id}'
@@ -426,7 +439,7 @@ def quranpedia_reciters_for_qiraa(qiraa_key: str, surah_id: int) -> list[dict]:
             seen_ids.add(full_id)
             results.append({
                 'id':         full_id,
-                'qp_id':      int(rec_id),
+                'qp_id':      rec_id,
                 'name':       str(item.get('name') or f'Quranpedia #{rec_id}').strip(),
                 'server':     server,
                 'source':     'quranpedia',
@@ -557,8 +570,8 @@ def everyayah_reciters_for_qiraa(qiraa_key: str) -> list[dict]:
 # ── MP3Quran v3 dynamic riwayat, reciters, and ayat_timing ────────────────────
 def mp3quran_get_riwayat() -> list[dict]:
     cache = get_cache()
-    cached = cache.get('mp3quran_riwayat_ar')
-    if isinstance(cached, list):
+    cached = cache.get('mp3quran_riwayat_ar', default=_CACHE_MISS)
+    if cached is not _CACHE_MISS and isinstance(cached, list):
         return cached
     try:
         session = get_http_session()
@@ -568,18 +581,18 @@ def mp3quran_get_riwayat() -> list[dict]:
         items = payload.get('riwayat') if isinstance(payload, dict) else []
         if not isinstance(items, list):
             items = []
-        if items:
-            cache.set('mp3quran_riwayat_ar', items, expire=MP3QURAN_CACHE_TTL_SEC)
+        cache.set('mp3quran_riwayat_ar', items, expire=MP3QURAN_CACHE_TTL_SEC if items else 120)
         return items
     except (requests.RequestException, RuntimeError, ValueError) as exc:
         logger.warning('MP3Quran riwayat fetch failed: %s', exc)
+        cache.set('mp3quran_riwayat_ar', [], expire=120)
         return []
 
 
 def mp3quran_get_timing_read_ids() -> set[int]:
     cache = get_cache()
-    cached = cache.get('mp3quran_timing_read_ids')
-    if isinstance(cached, list):
+    cached = cache.get('mp3quran_timing_read_ids', default=_CACHE_MISS)
+    if cached is not _CACHE_MISS and isinstance(cached, list):
         return set(cached)
     try:
         session = get_http_session()
@@ -587,10 +600,10 @@ def mp3quran_get_timing_read_ids() -> set[int]:
         resp.raise_for_status()
         payload = resp.json()
         ids = [int(x['id']) for x in payload if isinstance(x, dict) and str(x.get('id', '')).isdigit()] if isinstance(payload, list) else []
-        if ids:
-            cache.set('mp3quran_timing_read_ids', ids, expire=MP3QURAN_CACHE_TTL_SEC)
+        cache.set('mp3quran_timing_read_ids', ids, expire=MP3QURAN_CACHE_TTL_SEC if ids else 120)
         return set(ids)
     except (requests.RequestException, RuntimeError, ValueError):
+        cache.set('mp3quran_timing_read_ids', [], expire=120)
         return set()
 
 
@@ -685,20 +698,20 @@ def mp3quran_get_reciters_for_qiraa(qiraa_key: str, surah_id: int) -> list[dict]
             if not isinstance(m, dict) or not m.get('server'):
                 continue
             surah_set = _parse_surah_set(m.get('surah_list', ''))
-            surah_total = int(m.get('surah_total') or 0)
+            surah_total = _safe_int(m.get('surah_total'), 0) or 0
             if surah_set and surah_id not in surah_set and surah_total < 114:
                 continue
-            moshaf_id = m.get('id')
+            moshaf_id = _safe_int(m.get('id'))
             base_url = _normalize_server_url(m.get('server'))
             if not (moshaf_id and base_url):
                 continue
             surah_url = f'{base_url}{surah_id:03d}.mp3'
             m_name = str(m.get('name') or '').strip()
             label = f'{rec_name} ({m_name})' if m_name else rec_name
-            moshaf_has_timing = int(moshaf_id) in timing_reads
+            moshaf_has_timing = moshaf_id in timing_reads
             items.append({
                 'id':          f'mp3quran:{moshaf_id}',
-                'moshaf_id':   int(moshaf_id),
+                'moshaf_id':   moshaf_id,
                 'has_timing':  moshaf_has_timing,
                 'name':        label or f'MP3Quran #{moshaf_id}',
                 'surah_url':   surah_url,
@@ -766,8 +779,8 @@ def qdc_get_chapter_reciters_for_qiraa(qiraa_key: str) -> list[dict]:
         return []
 
     cache = get_cache()
-    reciters = cache.get('qdc_chapter_reciters_en')
-    if not isinstance(reciters, list):
+    reciters = cache.get('qdc_chapter_reciters_en', default=_CACHE_MISS)
+    if reciters is _CACHE_MISS or not isinstance(reciters, list):
         try:
             session = get_http_session()
             resp = session.get(
@@ -780,14 +793,18 @@ def qdc_get_chapter_reciters_for_qiraa(qiraa_key: str) -> list[dict]:
             reciters = payload.get('reciters') if isinstance(payload, dict) else []
             if not isinstance(reciters, list):
                 reciters = []
-            cache.set('qdc_chapter_reciters_en', reciters, expire=MP3QURAN_CACHE_TTL_SEC)
+            cache.set('qdc_chapter_reciters_en', reciters, expire=MP3QURAN_CACHE_TTL_SEC if reciters else 120)
         except (requests.RequestException, RuntimeError, ValueError) as exc:
             logger.debug('QDC chapter_reciters unavailable: %s', exc)
+            cache.set('qdc_chapter_reciters_en', [], expire=120)
             return []
 
     out: list[dict] = []
     for r in reciters:
-        if not isinstance(r, dict) or not r.get('id'):
+        if not isinstance(r, dict):
+            continue
+        rid = _safe_int(r.get('id'))
+        if not rid:
             continue
         qirat_name = ''
         q_obj = r.get('qirat')
@@ -797,9 +814,9 @@ def qdc_get_chapter_reciters_for_qiraa(qiraa_key: str) -> list[dict]:
         hay = f'{qirat_name} {rec_name.lower()}'
         if any(h in hay for h in hints):
             out.append({
-                'id':         f"qdc_chapter:{r['id']}",
-                'reciter_id': int(r['id']),
-                'name':       rec_name or f"QDC #{r['id']}",
+                'id':         f'qdc_chapter:{rid}',
+                'reciter_id': rid,
+                'name':       rec_name or f'QDC #{rid}',
                 'source':     'qdc_chapter',
                 'mode_hint':  'timed-surah',
             })
@@ -854,26 +871,37 @@ def list_reciters_for_qiraa(qiraa_key: str, surah_id: int) -> list[dict]:
         fut_qdc = ex.submit(qdc_get_chapter_reciters_for_qiraa, qiraa_key)
         fut_mp3 = ex.submit(mp3quran_get_reciters_for_qiraa, qiraa_key, surah_id)
 
-        qp_list = fut_qp.result()
-        ea_list = fut_ea.result()
-        qdc_list = fut_qdc.result()
-        mp3_list = fut_mp3.result()
+        def _safe_future(fut, label):
+            try:
+                return fut.result()
+            except (concurrent.futures.CancelledError, requests.RequestException, RuntimeError, TypeError, ValueError) as exc:
+                logger.warning('Reciter provider %s failed for %s: %s', label, qiraa_key, exc)
+                return []
 
-    for qp in qp_list:
-        reciters.append({
+        qp_list = _safe_future(fut_qp, 'quranpedia')
+        ea_list = _safe_future(fut_ea, 'everyayah')
+        qdc_list = _safe_future(fut_qdc, 'qdc_chapter')
+        mp3_list = _safe_future(fut_mp3, 'mp3quran')
+
+    reciters.extend(
+        {
             'id':        qp['id'],
             'name':      qp['name'],
             'source':    'quranpedia',
             'mode_hint': 'ayah',
-        })
+        }
+        for qp in qp_list
+    )
 
-    for ea in ea_list:
-        reciters.append({
+    reciters.extend(
+        {
             'id':        ea['id'],
             'name':      ea['name'],
             'source':    'everyayah',
             'mode_hint': 'ayah',
-        })
+        }
+        for ea in ea_list
+    )
 
     meta = QIRAAT_BY_KEY[qiraa_key]
     if meta.get('qfPublicId'):
@@ -884,21 +912,25 @@ def list_reciters_for_qiraa(qiraa_key: str, surah_id: int) -> list[dict]:
             'mode_hint': 'ayah',
         })
 
-    for qdc in qdc_list:
-        reciters.append({
+    reciters.extend(
+        {
             'id':        qdc['id'],
             'name':      f"{qdc['name']} (Quran.com)",
             'source':    'qdc_chapter',
             'mode_hint': 'timed-surah',
-        })
+        }
+        for qdc in qdc_list
+    )
 
-    for mp3 in mp3_list[:20]:
-        reciters.append({
+    reciters.extend(
+        {
             'id':        mp3['id'],
             'name':      mp3['name'],
             'source':    'mp3quran',
             'mode_hint': mp3['mode_hint'],
-        })
+        }
+        for mp3 in mp3_list[:20]
+    )
 
     return reciters
 
@@ -1023,6 +1055,15 @@ def resolve_surah_audio(qiraa_key: str, surah_id: int, reciter_id: str | None = 
         specific = _resolve_specific_reciter(qiraa_key, surah_id, reciter_id)
         if specific:
             return specific
+        res = _resolve_default_surah_audio(qiraa_key, surah_id)
+        if res.get('available'):
+            res['requested_reciter_fallback'] = True
+        return res
+
+    return _resolve_default_surah_audio(qiraa_key, surah_id)
+
+
+def _resolve_default_surah_audio(qiraa_key: str, surah_id: int) -> dict:
 
     meta = QIRAAT_BY_KEY[qiraa_key]
 

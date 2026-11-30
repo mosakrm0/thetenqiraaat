@@ -43,6 +43,35 @@ class TestSeedDb(unittest.TestCase):
         self.assertIsNone(err)
         self.assertEqual(ayahs[1], 'الٓمٓ\xa0١')
 
+    def test_seed_resumes_partially_populated_surah_without_force(self):
+        import tempfile
+        from pathlib import Path
+
+        import db as db_mod
+
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
+            tmp_db = Path(tmpdir) / 'partial.db'
+            db_mod.init_db(tmp_db)
+            conn = db_mod.get_db_connection(tmp_db)
+            try:
+                # Only 1 ayah inserted for Al-Fatiha (expects 7)
+                conn.execute("INSERT INTO ayahs (surah, ayah, qiraa, text) VALUES (1, 1, 'hafs', 'partial')")
+                conn.commit()
+            finally:
+                conn.close()
+
+            fake_kfgqpc = {i: f'ayah-{i}' for i in range(1, 8)}
+            with patch.object(seed_db, 'DB_PATH', tmp_db), \
+                 patch.object(seed_db, 'fetch_qiraa_ayahs', return_value=fake_kfgqpc):
+                seed_db.seed(start_surah=1, end_surah=1, pause=0, qiraa_filter={'hafs'}, force=False)
+
+            conn = db_mod.get_db_connection(tmp_db)
+            try:
+                cnt = conn.execute("SELECT COUNT(*) FROM ayahs WHERE surah=1 AND qiraa='hafs'").fetchone()[0]
+                self.assertEqual(cnt, 7)
+            finally:
+                conn.close()
+
 
 if __name__ == '__main__':
     unittest.main()

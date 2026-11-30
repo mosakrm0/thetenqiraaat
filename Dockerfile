@@ -27,6 +27,6 @@ USER appuser
 EXPOSE 7860
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
-  CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:7860/api/imams', timeout=3)" || exit 1
+  CMD python -c "import os, urllib.request; urllib.request.urlopen(f'http://127.0.0.1:{os.environ.get(\"PORT\", \"7860\")}/healthz', timeout=3)" || exit 1
 
 CMD ["sh", "-c", "python -c 'from app import init_db; init_db()' && exec gunicorn -w 4 --threads 2 --timeout 60 -b 0.0.0.0:${PORT:-7860} app:app"]

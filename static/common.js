@@ -156,6 +156,7 @@ function createCache(prefix) {
     const entry = { exp: Date.now() + ttlMs, value };
     _setMem(key, entry);
     const serialized = JSON.stringify(entry);
+    if (serialized.length > 512 * 1024) return;
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
         localStorage.setItem(_key(key), serialized);
@@ -176,10 +177,17 @@ async function fetchJsonWithRetry(url, { retries = 2, timeoutMs = 15000, backoff
     const timer = setTimeout(() => ctrl.abort(), timeoutMs);
     try {
       const resp = await fetch(url, { signal: ctrl.signal });
-      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      if (!resp.ok) {
+        const err = new Error(`HTTP ${resp.status}`);
+        if (resp.status >= 400 && resp.status < 500 && resp.status !== 408) {
+          err.nonRetryable = true;
+        }
+        throw err;
+      }
       return await resp.json();
     } catch (err) {
       lastErr = err;
+      if (err?.nonRetryable) throw err;
       if (attempt < retries) await sleep(backoffMs * (attempt + 1));
     } finally {
       clearTimeout(timer);
@@ -188,12 +196,14 @@ async function fetchJsonWithRetry(url, { retries = 2, timeoutMs = 15000, backoff
   throw lastErr;
 }
 
-async function getCachedJson(cache, { key, url, ttlMs, retries = 2 }) {
+async function getCachedJson(cache, { key, url, ttlMs, retries = 2, shouldCache = null }) {
   const cached = cache.read(key, { allowStale: true });
   if (cached?.fresh) return cached.value;
   try {
     const data = await fetchJsonWithRetry(url, { retries });
-    cache.write(key, data, ttlMs);
+    if (typeof shouldCache !== 'function' || shouldCache(data)) {
+      cache.write(key, data, ttlMs);
+    }
     return data;
   } catch (err) {
     if (cached?.value) {

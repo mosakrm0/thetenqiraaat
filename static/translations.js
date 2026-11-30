@@ -109,19 +109,22 @@
     const el = document.getElementById('surah-list');
     if (!el) return;
     el.innerHTML = list.length
-      ? list.map(s => `<button type="button" class="s-item${curSurah?.number === s.number ? ' active' : ''}" data-surah="${s.number}">
+      ? list.map(s => {
+          const isAct = curSurah?.number === s.number;
+          return `<button type="button" class="s-item${isAct ? ' active' : ''}" data-surah="${s.number}"${isAct ? ' aria-current="true"' : ''}>
           <span class="s-num">${s.number}</span>
           <span class="s-name">${escHtml(s.name)}</span>
           <span class="s-count">${s.numberOfAyahs}</span>
-        </button>`).join('')
+        </button>`;
+        }).join('')
       : '<div class="loader"><div class="loader-txt">لا نتائج</div></div>';
   }
 
   function setState(pid, state) {
     const btn = document.getElementById(`pbtn-${pid}`);
     if (!btn) return;
-    btn.className = `play-btn${state === 'playing' ? ' is-playing' : ''}`;
-    btn.textContent = state === 'playing' ? 'إيقاف' : 'تشغيل';
+    btn.className = `play-btn${state === 'playing' ? ' is-playing' : state === 'loading' ? ' is-loading' : ''}`;
+    btn.textContent = state === 'playing' ? 'إيقاف' : state === 'loading' ? 'جارٍ...' : 'تشغيل';
   }
 
   function resetBar(pid) {
@@ -158,10 +161,11 @@
   function stopAll() {
     Object.entries(audios).forEach(([pid, a]) => {
       if (a) {
+        a._stopped = true;
+        a._origUrl = null;
         try {
           a.pause();
           a.removeAttribute('src');
-          a.load();
           a._srcSet = false;
         } catch {}
       }
@@ -202,21 +206,34 @@
     if (!a) {
       a = new Audio();
       a._proxied = false;
+      a._stopped = false;
       audios[pid] = a;
-      a.addEventListener('timeupdate', () => updateBar(pid, a));
+      a.addEventListener('timeupdate', () => {
+        if (a._stopped) return;
+        updateBar(pid, a);
+      });
       a.addEventListener('ended', () => {
+        if (a._stopped) return;
         setState(pid, 'idle');
         resetBar(pid);
         _playNextAyah(entryKey, ayahNum);
       });
       a.addEventListener('error', () => {
-        if (!a._proxied) {
+        if (a._stopped) return;
+        if (!a._proxied && a._origUrl) {
           const proxy = buildProxyAudioUrl(a._origUrl);
           if (proxy) {
             a._proxied = true;
             a.src = proxy;
             a.playbackRate = playbackSpeed;
-            a.play().catch(() => { setState(pid, 'idle'); toast('تعذر تشغيل الصوت'); });
+            a.play().then(() => {
+              if (!a._stopped) setState(pid, 'playing');
+            }).catch(() => {
+              if (!a._stopped) {
+                setState(pid, 'idle');
+                toast('تعذر تشغيل الصوت');
+              }
+            });
             return;
           }
         }
@@ -229,6 +246,7 @@
       const clean = normalizeAudioUrl(rawUrl);
       if (!clean) {
         toast('ملف الصوت غير صالح');
+        setState(pid, 'idle');
         return;
       }
       a._origUrl = clean;
@@ -244,13 +262,17 @@
       return;
     }
 
+    setState(pid, 'loading');
     try {
       await a.play();
-      setState(pid, 'playing');
-    } catch {
-      if (!a._proxied && buildProxyAudioUrl(a._origUrl)) return;
+      if (!a._stopped) setState(pid, 'playing');
+    } catch (err) {
+      if (a._stopped) return;
+      const shouldDeferToError = !a._proxied && buildProxyAudioUrl(a._origUrl)
+        && (a.error != null || err?.name === 'NotSupportedError');
+      if (shouldDeferToError) return;
       setState(pid, 'idle');
-      toast('تعذر تشغيل الصوت');
+      if (err?.name !== 'AbortError') toast('تعذر تشغيل الصوت');
     }
   }
 
@@ -376,16 +398,22 @@
   }
 
   function getFilteredCatalog() {
-    const q = searchQuery.trim().toLowerCase();
+    const rawQ = searchQuery.trim().toLowerCase();
+    const normQ = normalizeArabicSearch(searchQuery);
     return catalog.filter(item => {
       if (audioOnly && !item.has_audio) return false;
       if (langFilter && (item.language || '') !== langFilter) return false;
-      if (!q) return true;
-      return (
-        languageSearchText(item.language).includes(q) ||
-        String(item.name || '').toLowerCase().includes(q) ||
-        String(item.englishName || '').toLowerCase().includes(q) ||
-        String(item.edition || '').toLowerCase().includes(q)
+      if (!rawQ && !normQ) return true;
+      const langTxt = languageSearchText(item.language);
+      const nameTxt = String(item.name || '').toLowerCase();
+      const engTxt = String(item.englishName || '').toLowerCase();
+      const edTxt = String(item.edition || '').toLowerCase();
+      if (rawQ && (langTxt.includes(rawQ) || nameTxt.includes(rawQ) || engTxt.includes(rawQ) || edTxt.includes(rawQ))) {
+        return true;
+      }
+      return Boolean(normQ) && (
+        normalizeArabicSearch(langTxt).includes(normQ) ||
+        normalizeArabicSearch(item.name || '').includes(normQ)
       );
     });
   }
@@ -516,6 +544,7 @@
   function buildChips() {
     const wrap = document.getElementById('tr-chips');
     const titleEl = document.getElementById('tr-picker-title');
+    const moreEl = document.getElementById('tr-picker-more');
     if (!wrap) return;
     wrap.innerHTML = '';
 
@@ -529,6 +558,7 @@
 
     if (!items.length) {
       wrap.innerHTML = '<div class="tr-more-hint" style="padding:12px">لا توجد ترجمات مطابقة للبحث</div>';
+      if (moreEl) moreEl.style.display = 'none';
       return;
     }
 
@@ -537,8 +567,9 @@
       const isOn = selected.has(item.key);
       const btn = document.createElement('button');
       btn.type = 'button';
-      btn.role = 'option';
+      btn.setAttribute('role', 'option');
       btn.setAttribute('aria-selected', String(isOn));
+      btn.dataset.trKey = item.key;
       btn.className = `tr-option-row${isOn ? ' on' : ''}`;
       btn.innerHTML = `
         <span class="tr-opt-state">${isOn ? '[محدد]' : '[ ]'}</span>
@@ -557,8 +588,12 @@
           }
           selected.add(item.key);
         }
+        const nowOn = selected.has(item.key);
+        btn.classList.toggle('on', nowOn);
+        btn.setAttribute('aria-selected', String(nowOn));
+        const stateEl = btn.querySelector('.tr-opt-state');
+        if (stateEl) stateEl.textContent = nowOn ? '[محدد]' : '[ ]';
         renderSelectedBar();
-        buildChips();
         syncUrlState();
         if (curSurah) {
           if (selected.size) loadContent();
@@ -568,12 +603,13 @@
       wrap.appendChild(btn);
     });
 
-    if (items.length > 120) {
-      const more = document.createElement('div');
-      more.className = 'tr-more-hint';
-      more.style.padding = '8px 12px';
-      more.textContent = `يتم عرض أول 120 نتيجة من أصل ${items.length} — اختر لغة أو ابحث لتضييق النتائج`;
-      wrap.appendChild(more);
+    if (moreEl) {
+      if (items.length > 120) {
+        moreEl.textContent = `يتم عرض أول 120 نتيجة من أصل ${items.length} — اختر لغة أو ابحث لتضييق النتائج`;
+        moreEl.style.display = 'block';
+      } else {
+        moreEl.style.display = 'none';
+      }
     }
   }
 
@@ -585,6 +621,7 @@
         url: '/api/translations/catalog',
         ttlMs: 1000 * 60 * 60 * 12,
         retries: 1,
+        shouldCache: (data) => Array.isArray(data?.items) && data.items.length > 1,
       });
       catalog = (d.items || []).filter(x => x.mode === 'ayah-text');
 
@@ -638,8 +675,14 @@
     activeTab = tab === 'compare' ? 'compare' : 'mushaf';
     const b1 = document.getElementById('tab-tr-mushaf');
     const b2 = document.getElementById('tab-tr-compare');
-    if (b1) b1.classList.toggle('active', activeTab === 'mushaf');
-    if (b2) b2.classList.toggle('active', activeTab === 'compare');
+    if (b1) {
+      b1.classList.toggle('active', activeTab === 'mushaf');
+      b1.setAttribute('aria-pressed', String(activeTab === 'mushaf'));
+    }
+    if (b2) {
+      b2.classList.toggle('active', activeTab === 'compare');
+      b2.setAttribute('aria-pressed', String(activeTab === 'compare'));
+    }
     syncUrlState();
     if (curSurah) loadContent();
   }
@@ -702,7 +745,7 @@
   }
 
   function buildEntryCard(entry, ayah) {
-    if (entry.fetch_status === 'error') {
+    if (entry.fetch_status === 'error' || entry.fetch_status === 'unavailable') {
       return `<div class="q-card"><div class="qc-label"><span class="qc-name">${escHtml(entryLabel(entry))}</span></div><div class="qc-text">تعذر الجلب: ${escHtml(entry.error || '')}</div></div>`;
     }
     const txt = entry.ayahs?.[ayah - 1]?.text || '(النص غير متاح)';
@@ -745,7 +788,7 @@
         </div>
         <div class="cmp-body">`;
 
-      if (entry.fetch_status === 'error') {
+      if (entry.fetch_status === 'error' || entry.fetch_status === 'unavailable') {
         html += `<div class="cmp-ayah"><div style="flex:1;min-width:0"><div class="cmp-text">تعذر الجلب: ${escHtml(entry.error || '')}</div></div></div>`;
       } else {
         for (let ayah = start; ayah <= end; ayah++) {
@@ -817,6 +860,10 @@
         key: `translations:${curSurah.number}:${keys.slice().sort().join(',')}`,
         url: `/api/translations/surah/${curSurah.number}?keys=${encodeURIComponent(keys.join(','))}`,
         ttlMs: 1000 * 60 * 60 * 6,
+        shouldCache: (resp) => {
+          if (!resp?.data) return false;
+          return !Object.values(resp.data).some(e => e?.fetch_status === 'error');
+        },
       });
       if (ticket !== loadTicket) return;
       renderPayload(payload);
@@ -871,6 +918,24 @@
     document.getElementById('tr-picker-toggle')?.addEventListener('click', () => togglePicker());
     document.getElementById('tr-picker-close')?.addEventListener('click', () => openPicker(false));
     document.getElementById('btn-go')?.addEventListener('click', () => loadContent());
+    ['r-start', 'r-end'].forEach(id => {
+      document.getElementById(id)?.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          loadContent();
+        }
+      });
+    });
+    document.getElementById('tr-chips')?.addEventListener('keydown', (e) => {
+      if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+      const opts = Array.from(document.querySelectorAll('#tr-chips .tr-option-row'));
+      if (!opts.length) return;
+      const idx = opts.indexOf(document.activeElement);
+      if (idx === -1) return;
+      e.preventDefault();
+      const next = e.key === 'ArrowDown' ? Math.min(opts.length - 1, idx + 1) : Math.max(0, idx - 1);
+      opts[next].focus();
+    });
     document.getElementById('opt-autoplay')?.addEventListener('change', (e) => setAutoPlay(e.target.checked));
     document.getElementById('opt-speed')?.addEventListener('change', (e) => setPlaybackSpeed(e.target.value));
   }
@@ -893,8 +958,14 @@
       activeTab = tabParam;
       const b1 = document.getElementById('tab-tr-mushaf');
       const b2 = document.getElementById('tab-tr-compare');
-      if (b1) b1.classList.toggle('active', activeTab === 'mushaf');
-      if (b2) b2.classList.toggle('active', activeTab === 'compare');
+      if (b1) {
+        b1.classList.toggle('active', activeTab === 'mushaf');
+        b1.setAttribute('aria-pressed', String(activeTab === 'mushaf'));
+      }
+      if (b2) {
+        b2.classList.toggle('active', activeTab === 'compare');
+        b2.setAttribute('aria-pressed', String(activeTab === 'compare'));
+      }
     }
 
     await Promise.all([loadSurahs(), loadCatalog()]);

@@ -35,8 +35,8 @@
       <div class="os-brand-mini">القراءات العشر</div>
       <nav class="tabs" aria-label="أوضاع العرض">
         <a class="tab" href="/">الرئيسية</a>
-        <button class="tab active" type="button" data-tab="mushaf">صفحة المصحف</button>
-        <button class="tab" type="button" data-tab="compare">مقارنة جانبية</button>
+        <button class="tab active" type="button" data-tab="mushaf" aria-pressed="true">صفحة المصحف</button>
+        <button class="tab" type="button" data-tab="compare" aria-pressed="false">مقارنة جانبية</button>
         <a class="tab" href="/translations">الترجمات</a>
         <a class="tab" href="/intro">فيديو تعريفي</a>
         <a class="tab" href="/feedback">تواصل</a>
@@ -45,7 +45,7 @@
     </header>
 
     <section id="qiraat-bar" aria-label="أدوات القراءات">
-      <button class="qbar-toggle v-btn" type="button" id="qbar-toggle" aria-expanded="true">إخفاء الأدوات</button>
+      <button class="qbar-toggle v-btn" type="button" id="qbar-toggle" aria-controls="qiraat-bar" aria-expanded="true">إخفاء الأدوات</button>
       <div class="q-controls-row">
         <div class="q-presets">
           <button type="button" class="preset-btn v-btn" data-preset="kfgqpc">الروايات الثماني الكاملة</button>

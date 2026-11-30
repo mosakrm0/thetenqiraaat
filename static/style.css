@@ -639,7 +639,7 @@ body {
 .workspace-hdr .tb-meta {
   font-size: 14px;
   font-weight: 400;
-  color: #E6F4F4;
+  color: #FFFFFF;
   margin-top: 4px;
 }
 
@@ -758,7 +758,38 @@ body {
 .mushaf-smeta {
   font-size: 12px;
   margin-top: 4px;
-  color: #E6F4F4;
+  color: #FFFFFF;
+}
+
+.mushaf-reciters-bar {
+  background: var(--surface-inset);
+  box-shadow: var(--border-sunken);
+  padding: 8px 10px;
+  margin-bottom: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  align-items: center;
+}
+
+.mushaf-reciter-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 220px;
+}
+
+.mushaf-reciter-lbl {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text);
+  white-space: nowrap;
+}
+
+.mushaf-reciter-item .reciter-select {
+  flex: 1;
+  min-width: 0;
 }
 
 .sura-audio-list {
@@ -1195,7 +1226,7 @@ body {
 
 .cmp-head-sub {
   font-size: 12px;
-  color: #E6F4F4;
+  color: #FFFFFF;
   margin-top: 4px;
 }
 
@@ -1590,7 +1621,7 @@ body {
 }
 
 .tr-option-row.on .tr-opt-src {
-  color: #E6F4F4;
+  color: #FFFFFF;
 }
 
 .tr-opt-audio {

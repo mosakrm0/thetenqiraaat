@@ -317,6 +317,45 @@ class TestQFQiraatService(unittest.TestCase):
             self.assertEqual(v_live['source'], 'quran_foundation')
             self.assertEqual(v_live['junctures'], [])
 
+    def test_juncture_and_verse_detail_resolve_cells_attributions(self):
+        juncture_payload = {
+            'juncture': {
+                'id': 99,
+                'verse_key': '1:4',
+                'text_uthmani': 'مَـٰلِكِ',
+                'readings': [{'id': 500, 'text_uthmani': 'مَلِكِ'}],
+                'cells': [{'reading_id': 500, 'reader_id': 4, 'transmitter_id': 41}],
+            },
+            'readers': [{'id': 4, 'name': 'Ibn Amir'}],
+            'transmitters': [{'id': 41, 'reader_id': 4, 'name': 'Hisham'}],
+        }
+        verse_payload = {
+            'matrix': {
+                'readers': [{'id': 4, 'name': 'Ibn Amir'}],
+                'transmitters': [{'id': 41, 'reader_id': 4, 'name': 'Hisham'}],
+                'junctures': [{
+                    'id': 99,
+                    'verse_key': '1:4',
+                    'readings': [{'id': 500, 'text_uthmani': 'مَلِكِ'}],
+                    'cells': [{'reading_id': 500, 'reader_id': 4, 'transmitter_id': 41}],
+                }],
+            },
+        }
+        with patch.object(config, 'QF_QIRAAT_ENABLED', True), \
+             patch.object(config, 'QF_CLIENT_ID', 'cid'), \
+             patch.object(config, 'QF_CLIENT_SECRET', 'sec'), \
+             patch('services.qf_qiraat.get_http_session') as mock_sess_fn:
+            sess = MagicMock()
+            mock_sess_fn.return_value = sess
+            sess.post.return_value = _make_resp(200, {'access_token': 'tok-ok', 'expires_in': 3600})
+            sess.get.side_effect = [_make_resp(200, juncture_payload), _make_resp(200, verse_payload)]
+
+            j_res = self.client.get('/api/qiraat/juncture/99').get_json()
+            self.assertEqual(j_res['readings'][0]['riwayat'], ['hisham'])
+
+            v_res = self.client.get('/api/qiraat/verse/1/4').get_json()
+            self.assertEqual(v_res['junctures'][0]['readings'][0]['riwayat'], ['hisham'])
+
 
 if __name__ == '__main__':
     unittest.main()
