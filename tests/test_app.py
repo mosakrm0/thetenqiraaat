@@ -592,5 +592,32 @@ class TestRealQuranDbInvariants(unittest.TestCase):
         self.assertIn('لْحَي', r3['data']['warsh']['ayahs'][1]['text'])
 
 
+    def test_static_metadata_cache_control_headers(self):
+        app_mod.app.config['TESTING'] = True
+        app_mod.limiter.enabled = False
+        client = app_mod.app.test_client()
+        for path in ('/api/surahs', '/api/qiraat', '/api/imams'):
+            res = client.get(path)
+            self.assertEqual(res.status_code, 200)
+            self.assertIn('max-age=3600', res.headers.get('Cache-Control', ''))
+
+    def test_skip_link_in_rendered_pages(self):
+        app_mod.app.config['TESTING'] = True
+        app_mod.limiter.enabled = False
+        client = app_mod.app.test_client()
+        for path in ('/readings', '/translations'):
+            res = client.get(path)
+            self.assertEqual(res.status_code, 200)
+            self.assertIn(b'class="skip-link"', res.data)
+
+    def test_kufi_alignment_cache_returns_same_result(self):
+        app_mod._clear_kufi_alignment_cache()
+        hafs = {1: 'الحمد لله رب العالمين', 2: 'الرحمن الرحيم'}
+        warsh = {1: 'الحمد لله رب العالمين', 2: 'الرحمن الرحيم'}
+        first = app_mod._get_kufi_aligned_surah(2, 'warsh', hafs, warsh)
+        second = app_mod._get_kufi_aligned_surah(2, 'warsh', hafs, warsh)
+        self.assertIs(first, second)
+
+
 if __name__ == '__main__':
     unittest.main()

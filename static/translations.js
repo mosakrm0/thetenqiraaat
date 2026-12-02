@@ -8,6 +8,8 @@
     normalizeArabicSearch,
     initTheme,
     toast,
+    copyText,
+    toggleQiraatBar,
     fmtTime,
     createCache,
     getCachedJson,
@@ -81,16 +83,6 @@
 
   function toggleSB(forceCollapse) {
     toggleSidebar(forceCollapse);
-  }
-
-  function toggleQiraatBar() {
-    const bar = document.getElementById('qiraat-bar');
-    const btn = document.getElementById('qbar-toggle');
-    if (!bar || !btn) return;
-    bar.classList.toggle('is-collapsed');
-    const collapsed = bar.classList.contains('is-collapsed');
-    btn.textContent = collapsed ? 'إظهار الأدوات' : 'إخفاء الأدوات';
-    btn.setAttribute('aria-expanded', String(!collapsed));
   }
 
   function setAutoPlay(enabled) {

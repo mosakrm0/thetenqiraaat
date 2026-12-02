@@ -2,6 +2,8 @@ import gzip
 import json
 import logging
 import re
+import threading
+from collections import OrderedDict
 
 import requests
 from flask import Flask, Response, jsonify, render_template, request
@@ -347,6 +349,61 @@ def _align_surah_to_kufi(hafs_cleaned: dict[int, str], q_cleaned: dict[int, str]
     return aligned
 
 
+_KUFI_ALIGN_CACHE: OrderedDict[tuple[int, str, int, int], dict[int, dict] | None] = OrderedDict()
+_KUFI_ALIGN_CACHE_LOCK = threading.Lock()
+_KUFI_ALIGN_CACHE_MAX = 256
+
+
+def _clear_kufi_alignment_cache() -> None:
+    with _KUFI_ALIGN_CACHE_LOCK:
+        _KUFI_ALIGN_CACHE.clear()
+
+
+def _get_kufi_aligned_surah(
+    surah_id: int,
+    qiraa_key: str,
+    hafs_cleaned: dict[int, str],
+    cleaned: dict[int, str],
+) -> dict[int, dict] | None:
+    cache_key = (surah_id, qiraa_key, len(hafs_cleaned), len(cleaned))
+    with _KUFI_ALIGN_CACHE_LOCK:
+        if cache_key in _KUFI_ALIGN_CACHE:
+            _KUFI_ALIGN_CACHE.move_to_end(cache_key)
+            return _KUFI_ALIGN_CACHE[cache_key]
+
+    aligned = _align_surah_to_kufi(hafs_cleaned, cleaned)
+    with _KUFI_ALIGN_CACHE_LOCK:
+        _KUFI_ALIGN_CACHE[cache_key] = aligned
+        _KUFI_ALIGN_CACHE.move_to_end(cache_key)
+        while len(_KUFI_ALIGN_CACHE) > _KUFI_ALIGN_CACHE_MAX:
+            _KUFI_ALIGN_CACHE.popitem(last=False)
+    return aligned
+
+
+def _validate_surah_id(surah_id: int, *, include_available: bool = False):
+    if surah_id < 1 or surah_id > 114:
+        payload = {'error': 'Invalid Surah'}
+        if include_available:
+            payload = {'available': False, 'error': 'Invalid surah'}
+        return jsonify(payload), 400
+    return None
+
+
+def _validate_qiraa_key(qiraa_key: str):
+    if qiraa_key not in QIRAAT_BY_KEY:
+        return jsonify({'available': False, 'error': 'Invalid qiraa'}), 400
+    return None
+
+
+def _validate_ayah_id(surah_id: int, ayah_id: int):
+    if surah_id < 1 or surah_id > 114 or ayah_id < 1:
+        return jsonify({'available': False, 'error': 'Invalid surah/ayah'}), 400
+    max_ayah = get_surah_ayah_count(surah_id)
+    if max_ayah and ayah_id > max_ayah:
+        return jsonify({'available': False, 'error': 'Invalid surah/ayah'}), 400
+    return None
+
+
 # ── pages ──────────────────────────────────────────────────────────────────────
 @app.route('/')
 def home_page():
@@ -396,26 +453,32 @@ def healthz():
 @app.route('/api/surahs')
 def get_surahs():
     """Return all 114 canonical Surahs locally with zero external network dependency."""
-    return jsonify({'data': _load_surahs_list()})
+    resp = jsonify({'data': _load_surahs_list()})
+    resp.headers['Cache-Control'] = 'public, max-age=3600'
+    return resp
 
 
 @app.route('/api/qiraat')
 def get_qiraat():
     """Expose the canonical QIRAAT list (all 20 riwayat) so the frontend stays in sync."""
-    return jsonify(QIRAAT)
+    resp = jsonify(QIRAAT)
+    resp.headers['Cache-Control'] = 'public, max-age=3600'
+    return resp
 
 
 @app.route('/api/imams')
 def get_imams():
     """Expose the 10 Imams grouping metadata."""
-    return jsonify(IMAMS)
+    resp = jsonify(IMAMS)
+    resp.headers['Cache-Control'] = 'public, max-age=3600'
+    return resp
 
 
 @app.route('/api/surah/<int:surah_id>')
 @limiter.limit('60 per minute')
 def get_surah(surah_id):
-    if surah_id < 1 or surah_id > 114:
-        return jsonify({'error': 'Invalid Surah'}), 400
+    if err := _validate_surah_id(surah_id):
+        return err
 
     q_param = (request.args.get('qiraat') or '').strip()
     compact = (request.args.get('compact') or '').strip().lower() in ('1', 'true', 'yes')
@@ -528,7 +591,7 @@ def get_surah(surah_id):
             and len(cleaned) >= 2
             and _needs_kufi_alignment(hafs_cleaned, cleaned)
         ):
-            kufi_aligned = _align_surah_to_kufi(hafs_cleaned, cleaned)
+            kufi_aligned = _get_kufi_aligned_surah(surah_id, key, hafs_cleaned, cleaned)
 
         if kufi_aligned is not None:
             local_max = max(kufi_aligned)
@@ -621,11 +684,8 @@ def qiraat_juncture_detail(juncture_id):
 @app.route('/api/qiraat/verse/<int:surah_id>/<int:ayah_id>')
 @limiter.limit('60 per minute')
 def qiraat_verse_matrix(surah_id, ayah_id):
-    if surah_id < 1 or surah_id > 114 or ayah_id < 1:
-        return jsonify({'available': False, 'error': 'Invalid surah/ayah'}), 400
-    max_ayah = get_surah_ayah_count(surah_id)
-    if max_ayah and ayah_id > max_ayah:
-        return jsonify({'available': False, 'error': 'Invalid surah/ayah'}), 400
+    if err := _validate_ayah_id(surah_id, ayah_id):
+        return err
 
     if qf_qiraat_is_enabled():
         res = qf_get_verse_matrix(surah_id, ayah_id)
@@ -664,8 +724,8 @@ def translations_catalog():
 @app.route('/api/translations/surah/<int:surah_id>')
 @limiter.limit('60 per minute')
 def translations_surah(surah_id):
-    if surah_id < 1 or surah_id > 114:
-        return jsonify({'error': 'Invalid Surah'}), 400
+    if err := _validate_surah_id(surah_id):
+        return err
 
     keys_q = (request.args.get('keys') or '').strip()
     req_keys = []
@@ -805,10 +865,10 @@ def audio_reciters():
     except (TypeError, ValueError):
         return jsonify({'available': False, 'error': 'Invalid surah'}), 400
 
-    if surah_id < 1 or surah_id > 114:
-        return jsonify({'available': False, 'error': 'Invalid surah'}), 400
-    if qiraa_key not in QIRAAT_BY_KEY:
-        return jsonify({'available': False, 'error': 'Invalid qiraa'}), 400
+    if err := _validate_surah_id(surah_id, include_available=True):
+        return err
+    if err := _validate_qiraa_key(qiraa_key):
+        return err
 
     reciters = list_reciters_for_qiraa(qiraa_key, surah_id)
     return jsonify({
@@ -835,10 +895,10 @@ def surah_audio_map():
     except (TypeError, ValueError):
         return jsonify({'available': False, 'error': 'Invalid surah'}), 400
 
-    if surah_id < 1 or surah_id > 114:
-        return jsonify({'available': False, 'error': 'Invalid surah'}), 400
-    if qiraa_key not in QIRAAT_BY_KEY:
-        return jsonify({'available': False, 'error': 'Invalid qiraa'}), 400
+    if err := _validate_surah_id(surah_id, include_available=True):
+        return err
+    if err := _validate_qiraa_key(qiraa_key):
+        return err
     if reciter_id is not None and not _VALID_RECITER_RE.match(reciter_id):
         return jsonify({'available': False, 'error': 'Invalid reciter'}), 400
 
@@ -856,13 +916,10 @@ def ayah_audio():
     except (TypeError, ValueError):
         return jsonify({'available': False, 'error': 'Invalid surah/ayah'}), 400
 
-    if surah_id < 1 or surah_id > 114 or ayah_id < 1:
-        return jsonify({'available': False, 'error': 'Invalid surah/ayah'}), 400
-    max_ayah = get_surah_ayah_count(surah_id)
-    if max_ayah and ayah_id > max_ayah:
-        return jsonify({'available': False, 'error': 'Invalid surah/ayah'}), 400
-    if qiraa_key not in QIRAAT_BY_KEY:
-        return jsonify({'available': False, 'error': 'Invalid qiraa'}), 400
+    if err := _validate_ayah_id(surah_id, ayah_id):
+        return err
+    if err := _validate_qiraa_key(qiraa_key):
+        return err
 
     q = QIRAAT_BY_KEY[qiraa_key]
     if q.get('qfPublicId'):

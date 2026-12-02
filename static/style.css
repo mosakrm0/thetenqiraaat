@@ -93,6 +93,25 @@ body {
   box-shadow: 0 0 0 4px var(--primary);
 }
 
+.skip-link {
+  position: fixed;
+  top: -120px;
+  right: 8px;
+  z-index: 9999;
+  padding: 6px 12px;
+  background: var(--surface);
+  color: var(--text);
+  border: 2px solid var(--bevel-dk);
+  box-shadow: var(--border-raised);
+  font-size: 13px;
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.skip-link:focus {
+  top: 6px;
+}
+
 /* ── System Status Strip ──────────────────────────────────────────────────── */
 .sys-status-bar {
   min-height: var(--status-h);
@@ -1843,6 +1862,13 @@ body {
   }
   .s-item { min-height: 40px; }
   .prog-track { padding: 10px 0; }
+}
+
+.copy-ayah-btn {
+  padding: 2px 8px;
+  font-size: 11px;
+  line-height: 1.3;
+  min-height: 24px;
 }
 
 @media (prefers-reduced-motion: reduce) {

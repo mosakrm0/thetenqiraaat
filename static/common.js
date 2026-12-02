@@ -66,6 +66,46 @@ function toast(msg, durationMs = 2600) {
   toast._timer = setTimeout(() => t.classList.remove('show'), durationMs);
 }
 
+async function copyText(text, successMsg = 'تم النسخ') {
+  const val = String(text ?? '').trim();
+  if (!val) return false;
+  try {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      await navigator.clipboard.writeText(val);
+      toast(successMsg);
+      return true;
+    }
+  } catch {}
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = val;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    ta.style.pointerEvents = 'none';
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(ta);
+    if (ok) {
+      toast(successMsg);
+      return true;
+    }
+  } catch {}
+  toast('تعذر النسخ إلى الحافظة');
+  return false;
+}
+
+function toggleQiraatBar() {
+  const bar = document.getElementById('qiraat-bar');
+  const btn = document.getElementById('qbar-toggle');
+  if (!bar || !btn) return;
+  bar.classList.toggle('is-collapsed');
+  const collapsed = bar.classList.contains('is-collapsed');
+  btn.textContent = collapsed ? 'إظهار الأدوات' : 'إخفاء الأدوات';
+  btn.setAttribute('aria-expanded', String(!collapsed));
+}
+
 function fmtTime(sec) {
   if (!Number.isFinite(sec) || sec < 0) return '0:00';
   const m = Math.floor(sec / 60);
@@ -289,7 +329,31 @@ function initResponsiveShell() {
   _responsiveShellBound = true;
 
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && isMobileDrawer()) toggleSidebar(true);
+    const tag = (e.target?.tagName || '').toLowerCase();
+    const isTyping = tag === 'input' || tag === 'textarea' || tag === 'select' || e.target?.isContentEditable;
+    if (e.key === 'Escape' && isMobileDrawer()) {
+      const sb = document.getElementById('sidebar');
+      if (sb && !sb.classList.contains('collapsed')) {
+        toggleSidebar(true);
+        document.getElementById('toggle-sb')?.focus();
+      }
+      return;
+    }
+    if (isTyping || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.key === '/') {
+      const searchInput = document.getElementById('sb-q');
+      if (searchInput) {
+        e.preventDefault();
+        const sb = document.getElementById('sidebar');
+        if (sb && sb.classList.contains('collapsed')) toggleSidebar(false);
+        searchInput.focus();
+        searchInput.select();
+      }
+    } else if (e.key === 't' || e.key === 'T') {
+      if (document.getElementById('theme-toggle') || document.getElementById('landing-theme-toggle')) {
+        toggleTheme();
+      }
+    }
   });
 
   let wasMobile = isMobileDrawer();
@@ -338,6 +402,8 @@ if (document.readyState === 'loading') {
     applyTheme,
     toggleTheme,
     toast,
+    copyText,
+    toggleQiraatBar,
     fmtTime,
     createCache,
     fetchJsonWithRetry,
