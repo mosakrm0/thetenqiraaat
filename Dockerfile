@@ -24,6 +24,8 @@ RUN addgroup -S appgroup && adduser -S appuser -G appgroup \
     && chmod -R a+rX,go-w /app \
     && chown -R appuser:appgroup /app/.cache
 
+RUN chown -R appuser:appgroup /app
+
 USER appuser
 
 EXPOSE 7860

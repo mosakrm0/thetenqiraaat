@@ -9,7 +9,6 @@
   initTheme,
   toast,
   copyText,
-  toggleQiraatBar,
   fmtTime,
   createCache,
   fetchJsonWithRetry,
