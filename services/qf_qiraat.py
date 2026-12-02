@@ -81,8 +81,6 @@ def qf_qiraat_get_token(session: requests.Session, force_refresh: bool = False) 
     """Return a cached or freshly requested production OAuth2 token for qiraat.read."""
     if not qf_qiraat_is_enabled():
         raise RuntimeError('Quran Foundation Qiraat integration is not enabled')
-    if not force_refresh and _qf_qiraat_token_valid():
-        return str(_qf_qiraat_token['value'])
     with _qf_qiraat_token_lock:
         if not force_refresh and _qf_qiraat_token_valid():
             return str(_qf_qiraat_token['value'])

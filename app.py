@@ -1043,10 +1043,10 @@ def qf_source():
         surah_id = int(request.args.get('surah'))
     except (TypeError, ValueError):
         return jsonify({'available': False, 'error': 'Invalid surah'}), 400
-    if surah_id < 1 or surah_id > 114:
-        return jsonify({'available': False, 'error': 'Invalid surah'}), 400
-    if qiraa not in QIRAAT_BY_KEY:
-        return jsonify({'available': False, 'error': 'Invalid qiraa'}), 400
+    if err := _validate_surah_id(surah_id, include_available=True):
+        return err
+    if err := _validate_qiraa_key(qiraa):
+        return err
     if not qf_is_enabled():
         return jsonify({'available': False, 'reason': 'not_configured'})
     session = get_http_session()
@@ -1074,13 +1074,10 @@ def qf_ayah_url():
         ayah_id = int(request.args.get('ayah'))
     except (TypeError, ValueError):
         return jsonify({'available': False, 'error': 'Invalid surah/ayah'}), 400
-    if surah_id < 1 or surah_id > 114 or ayah_id < 1:
-        return jsonify({'available': False, 'error': 'Invalid surah/ayah'}), 400
-    max_ayah = get_surah_ayah_count(surah_id)
-    if max_ayah and ayah_id > max_ayah:
-        return jsonify({'available': False, 'error': 'Invalid surah/ayah'}), 400
-    if qiraa not in QIRAAT_BY_KEY:
-        return jsonify({'available': False, 'error': 'Invalid qiraa'}), 400
+    if err := _validate_ayah_id(surah_id, ayah_id):
+        return err
+    if err := _validate_qiraa_key(qiraa):
+        return err
     if not qf_is_enabled():
         return jsonify({'available': False, 'reason': 'not_configured'})
     session = get_http_session()

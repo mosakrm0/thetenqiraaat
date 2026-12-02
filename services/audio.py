@@ -40,6 +40,7 @@ logger = logging.getLogger(__name__)
 _qf_token_lock = threading.Lock()
 _qf_token = {'value': None, 'exp': 0.0}
 _SURAH_AYAH_COUNTS: dict[int, int] | None = None
+_surah_ayah_counts_lock = threading.Lock()
 _QIRAA_AYAH_COUNTS: dict[tuple[str, int, str], int] = {}
 _qiraa_ayah_counts_lock = threading.Lock()
 _CACHE_MISS = object()
@@ -59,24 +60,32 @@ def _safe_int(val, default: int | None = None) -> int | None:
 
 def get_surah_ayah_count(surah_id: int) -> int:
     global _SURAH_AYAH_COUNTS
+    sid = _safe_int(surah_id, 0) or 0
+    if sid <= 0:
+        return 0
     if _SURAH_AYAH_COUNTS is None:
-        try:
-            items = json.loads((DATA_DIR / 'surahs.json').read_text(encoding='utf-8'))
-            _SURAH_AYAH_COUNTS = {int(s['number']): int(s['numberOfAyahs']) for s in items}
-        except (KeyError, OSError, TypeError, ValueError):
-            _SURAH_AYAH_COUNTS = {}
-    return _SURAH_AYAH_COUNTS.get(int(surah_id), 0)
+        with _surah_ayah_counts_lock:
+            if _SURAH_AYAH_COUNTS is None:
+                try:
+                    items = json.loads((DATA_DIR / 'surahs.json').read_text(encoding='utf-8'))
+                    _SURAH_AYAH_COUNTS = {int(s['number']): int(s['numberOfAyahs']) for s in items}
+                except (KeyError, OSError, TypeError, ValueError):
+                    _SURAH_AYAH_COUNTS = {}
+    return _SURAH_AYAH_COUNTS.get(sid, 0)
 
 
 def get_qiraa_surah_ayah_count(surah_id: int, qiraa_key: str | None = None) -> int:
     """Return max ayah number for (surah_id, qiraa_key), accounting for non-Kufi surahs > Kufi count."""
-    kufi_cnt = get_surah_ayah_count(surah_id)
+    sid = _safe_int(surah_id, 0) or 0
+    if sid <= 0:
+        return 0
+    kufi_cnt = get_surah_ayah_count(sid)
     if not qiraa_key:
         return kufi_cnt
     meta = QIRAAT_BY_KEY.get(qiraa_key)
     if not meta or meta.get('fallback') or meta.get('countingSystem') == 'kufi':
         return kufi_cnt
-    cache_key = (str(db_mod.DB_PATH), int(surah_id), qiraa_key)
+    cache_key = (str(db_mod.DB_PATH), sid, qiraa_key)
     with _qiraa_ayah_counts_lock:
         cached_max = _QIRAA_AYAH_COUNTS.get(cache_key)
     if cached_max is not None:
@@ -148,8 +157,6 @@ def qf_request_token(session):
 def qf_get_token(session, force_refresh: bool = False):
     if not qf_is_enabled():
         raise RuntimeError('Quran Foundation integration is not configured')
-    if not force_refresh and qf_token_valid():
-        return _qf_token['value']
     with _qf_token_lock:
         if not force_refresh and qf_token_valid():
             return _qf_token['value']
@@ -204,8 +211,8 @@ def qf_score_recitation_for_qiraa(qiraa_key: str, recitation: dict) -> int:
 
 def qf_get_recitations(session) -> list:
     cache = get_cache()
-    cached = cache.get('qf_recitations')
-    if cached:
+    cached = cache.get('qf_recitations', default=_CACHE_MISS)
+    if cached is not _CACHE_MISS:
         return cached
     payload = qf_api_get(session, '/resources/recitations', params={'language': 'ar'})
     items = qf_extract_list(payload, 'recitations')
@@ -1063,24 +1070,31 @@ def resolve_surah_audio(qiraa_key: str, surah_id: int, reciter_id: str | None = 
     return _resolve_default_surah_audio(qiraa_key, surah_id)
 
 
+def _resolve_everyayah_default(qiraa_key: str, surah_id: int) -> dict | None:
+    ea_reciters = everyayah_reciters_for_qiraa(qiraa_key)
+    if not ea_reciters:
+        return None
+    ea = ea_reciters[0]
+    count = get_qiraa_surah_ayah_count(surah_id, qiraa_key) or everyayah_ayah_count_for_surah(surah_id) or 286
+    return {
+        'available':    True,
+        'mode':         'ayah',
+        'source':       'everyayah',
+        'reciter_id':   ea['id'],
+        'reciter_name': ea['name'],
+        'ayah_map':     {i: everyayah_build_ayah_url(ea['subfolder'], surah_id, i) for i in range(1, count + 1)},
+    }
+
+
 def _resolve_default_surah_audio(qiraa_key: str, surah_id: int) -> dict:
 
     meta = QIRAAT_BY_KEY[qiraa_key]
 
     # Tier 1a: For Hafs, prefer EveryAyah Alafasy first; for all other 19 riwayat, prefer Quranpedia per-ayah
     if qiraa_key == 'hafs':
-        ea_reciters = everyayah_reciters_for_qiraa(qiraa_key)
-        if ea_reciters:
-            ea = ea_reciters[0]
-            count = get_qiraa_surah_ayah_count(surah_id, qiraa_key) or everyayah_ayah_count_for_surah(surah_id) or 286
-            return {
-                'available':    True,
-                'mode':         'ayah',
-                'source':       'everyayah',
-                'reciter_id':   ea['id'],
-                'reciter_name': ea['name'],
-                'ayah_map':     {i: everyayah_build_ayah_url(ea['subfolder'], surah_id, i) for i in range(1, count + 1)},
-            }
+        ea_res = _resolve_everyayah_default(qiraa_key, surah_id)
+        if ea_res:
+            return ea_res
 
     qp_reciters = quranpedia_reciters_for_qiraa(qiraa_key, surah_id)
     if qp_reciters:
@@ -1094,18 +1108,9 @@ def _resolve_default_surah_audio(qiraa_key: str, surah_id: int) -> dict:
             'ayah_map':     _build_quranpedia_ayah_map(qp['server'], surah_id, qiraa_key),
         }
 
-    ea_reciters = everyayah_reciters_for_qiraa(qiraa_key)
-    if ea_reciters:
-        ea = ea_reciters[0]
-        count = get_qiraa_surah_ayah_count(surah_id, qiraa_key) or everyayah_ayah_count_for_surah(surah_id) or 286
-        return {
-            'available':    True,
-            'mode':         'ayah',
-            'source':       'everyayah',
-            'reciter_id':   ea['id'],
-            'reciter_name': ea['name'],
-            'ayah_map':     {i: everyayah_build_ayah_url(ea['subfolder'], surah_id, i) for i in range(1, count + 1)},
-        }
+    ea_res = _resolve_everyayah_default(qiraa_key, surah_id)
+    if ea_res:
+        return ea_res
 
     # Tier 1b: QF public CDN per-ayah
     if meta.get('qfPublicId'):

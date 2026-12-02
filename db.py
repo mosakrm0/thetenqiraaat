@@ -21,168 +21,183 @@ def _migrate_db(conn: sqlite3.Connection):
     """Idempotent schema migrations tracked via PRAGMA user_version."""
     version = conn.execute('PRAGMA user_version').fetchone()[0]
     if version < 2:
-        conn.execute('DROP TABLE IF EXISTS feedback_messages')
-        conn.execute('DROP TABLE IF EXISTS translations_local_ayahs')
-        conn.execute('DROP TABLE IF EXISTS translations_local_meta')
+        conn.execute('BEGIN IMMEDIATE')
+        try:
+            conn.execute('DROP TABLE IF EXISTS feedback_messages')
+            conn.execute('DROP TABLE IF EXISTS translations_local_ayahs')
+            conn.execute('DROP TABLE IF EXISTS translations_local_meta')
 
-        row = conn.execute(
-            "SELECT sql FROM sqlite_master WHERE type='table' AND name='qiraat_variants'"
-        ).fetchone()
-        if row and row[0] and 'UNIQUE(surah, ayah, qiraa, hafs_word, variant_text)' in row[0]:
-            conn.execute('''CREATE TABLE qiraat_variants_new (
+            row = conn.execute(
+                "SELECT sql FROM sqlite_master WHERE type='table' AND name='qiraat_variants'"
+            ).fetchone()
+            if row and row[0] and 'UNIQUE(surah, ayah, qiraa, hafs_word, variant_text)' in row[0]:
+                conn.execute('''CREATE TABLE qiraat_variants_new (
+                    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+                    surah        INTEGER NOT NULL,
+                    ayah         INTEGER NOT NULL,
+                    qiraa        TEXT NOT NULL,
+                    hafs_word    TEXT,
+                    variant_text TEXT NOT NULL,
+                    note         TEXT,
+                    rule_type    TEXT DEFAULT 'farsh',
+                    source       TEXT DEFAULT 'curated',
+                    UNIQUE(surah, ayah, qiraa, hafs_word, variant_text, note)
+                )''')
+                conn.execute('''INSERT OR IGNORE INTO qiraat_variants_new
+                    (id, surah, ayah, qiraa, hafs_word, variant_text, note, rule_type, source)
+                    SELECT id, surah, ayah, qiraa, hafs_word, variant_text, note, rule_type, source
+                    FROM qiraat_variants''')
+                conn.execute('DROP TABLE qiraat_variants')
+                conn.execute('ALTER TABLE qiraat_variants_new RENAME TO qiraat_variants')
+                conn.execute('CREATE INDEX IF NOT EXISTS idx_variants_surah_qiraa ON qiraat_variants(surah, qiraa)')
+
+            conn.execute('PRAGMA user_version = 2')
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+
+    if version < 3:
+        conn.execute('BEGIN IMMEDIATE')
+        try:
+            ayahs_row = conn.execute(
+                "SELECT sql FROM sqlite_master WHERE type='table' AND name='ayahs'"
+            ).fetchone()
+            if ayahs_row and ayahs_row[0] and 'NOT NULL' not in ayahs_row[0]:
+                conn.execute('''CREATE TABLE ayahs_new (
+                    id    INTEGER PRIMARY KEY AUTOINCREMENT,
+                    surah INTEGER NOT NULL,
+                    ayah  INTEGER NOT NULL,
+                    qiraa TEXT NOT NULL,
+                    text  TEXT NOT NULL,
+                    UNIQUE(surah, ayah, qiraa)
+                )''')
+                conn.execute('''INSERT OR IGNORE INTO ayahs_new (id, surah, ayah, qiraa, text)
+                    SELECT id, surah, ayah, qiraa, text FROM ayahs
+                    WHERE surah IS NOT NULL AND ayah IS NOT NULL AND qiraa IS NOT NULL AND text IS NOT NULL''')
+                conn.execute('DROP TABLE ayahs')
+                conn.execute('ALTER TABLE ayahs_new RENAME TO ayahs')
+                conn.execute('CREATE INDEX IF NOT EXISTS idx_ayahs_surah_qiraa ON ayahs(surah, qiraa)')
+
+            has_notes = conn.execute(
+                "SELECT 1 FROM qiraat_variants WHERE source = 'shatibiyyah_durrah' LIMIT 1"
+            ).fetchone()
+            if has_notes:
+                from services.qiraat import _match_riwayat_in_note
+
+                rows = conn.execute(
+                    '''SELECT DISTINCT surah, ayah, hafs_word, variant_text, note, rule_type
+                       FROM qiraat_variants
+                       WHERE source = 'shatibiyyah_durrah' '''
+                ).fetchall()
+                to_insert = []
+                for r in rows:
+                    matched = _match_riwayat_in_note(r[4] or '')
+                    if not matched:
+                        continue
+                    target_keys = (
+                        ['_all']
+                        if len(matched) >= 10
+                        else [rk for rk in matched if rk in ('ishaq', 'idris')]
+                    )
+                    to_insert.extend(
+                        (r[0], r[1], rk, r[2], r[3], r[4], r[5], 'shatibiyyah_durrah')
+                        for rk in target_keys
+                    )
+                if to_insert:
+                    conn.executemany(
+                        '''INSERT OR IGNORE INTO qiraat_variants
+                           (surah, ayah, qiraa, hafs_word, variant_text, note, rule_type, source)
+                           VALUES (?, ?, ?, ?, ?, ?, ?, ?)''',
+                        to_insert,
+                    )
+
+            conn.execute('PRAGMA user_version = 3')
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+
+    if version < 4:
+        conn.execute('BEGIN IMMEDIATE')
+        try:
+            conn.execute('''CREATE TABLE qiraat_variants_v4 (
                 id           INTEGER PRIMARY KEY AUTOINCREMENT,
                 surah        INTEGER NOT NULL,
                 ayah         INTEGER NOT NULL,
                 qiraa        TEXT NOT NULL,
-                hafs_word    TEXT,
+                hafs_word    TEXT NOT NULL DEFAULT '',
                 variant_text TEXT NOT NULL,
-                note         TEXT,
+                note         TEXT NOT NULL DEFAULT '',
                 rule_type    TEXT DEFAULT 'farsh',
                 source       TEXT DEFAULT 'curated',
                 UNIQUE(surah, ayah, qiraa, hafs_word, variant_text, note)
             )''')
-            conn.execute('''INSERT OR IGNORE INTO qiraat_variants_new
+            conn.execute('''INSERT OR IGNORE INTO qiraat_variants_v4
                 (id, surah, ayah, qiraa, hafs_word, variant_text, note, rule_type, source)
-                SELECT id, surah, ayah, qiraa, hafs_word, variant_text, note, rule_type, source
+                SELECT id, surah, ayah, qiraa, COALESCE(hafs_word, ''), variant_text,
+                       COALESCE(note, ''), rule_type, source
                 FROM qiraat_variants''')
             conn.execute('DROP TABLE qiraat_variants')
-            conn.execute('ALTER TABLE qiraat_variants_new RENAME TO qiraat_variants')
+            conn.execute('ALTER TABLE qiraat_variants_v4 RENAME TO qiraat_variants')
             conn.execute('CREATE INDEX IF NOT EXISTS idx_variants_surah_qiraa ON qiraat_variants(surah, qiraa)')
+            conn.execute('CREATE INDEX IF NOT EXISTS idx_variants_surah_qiraa_ayah ON qiraat_variants(surah, qiraa, ayah, id)')
 
-        conn.execute('PRAGMA user_version = 2')
-        conn.commit()
-
-    if version < 3:
-        ayahs_row = conn.execute(
-            "SELECT sql FROM sqlite_master WHERE type='table' AND name='ayahs'"
-        ).fetchone()
-        if ayahs_row and ayahs_row[0] and 'NOT NULL' not in ayahs_row[0]:
-            conn.execute('''CREATE TABLE ayahs_new (
-                id    INTEGER PRIMARY KEY AUTOINCREMENT,
-                surah INTEGER NOT NULL,
-                ayah  INTEGER NOT NULL,
-                qiraa TEXT NOT NULL,
-                text  TEXT NOT NULL,
-                UNIQUE(surah, ayah, qiraa)
+            conn.execute('''CREATE TABLE ayah_count_notes_v4 (
+                id              INTEGER PRIMARY KEY AUTOINCREMENT,
+                surah           INTEGER NOT NULL,
+                kufi_ayah       INTEGER NOT NULL,
+                counting_system TEXT NOT NULL,
+                boundary_type   TEXT NOT NULL,
+                anchor_word     TEXT NOT NULL DEFAULT '',
+                note            TEXT NOT NULL DEFAULT '',
+                UNIQUE(surah, kufi_ayah, counting_system, boundary_type, anchor_word)
             )''')
-            conn.execute('''INSERT OR IGNORE INTO ayahs_new (id, surah, ayah, qiraa, text)
-                SELECT id, surah, ayah, qiraa, text FROM ayahs
-                WHERE surah IS NOT NULL AND ayah IS NOT NULL AND qiraa IS NOT NULL AND text IS NOT NULL''')
-            conn.execute('DROP TABLE ayahs')
-            conn.execute('ALTER TABLE ayahs_new RENAME TO ayahs')
-            conn.execute('CREATE INDEX IF NOT EXISTS idx_ayahs_surah_qiraa ON ayahs(surah, qiraa)')
+            conn.execute('''INSERT OR IGNORE INTO ayah_count_notes_v4
+                (id, surah, kufi_ayah, counting_system, boundary_type, anchor_word, note)
+                SELECT id, surah, kufi_ayah, counting_system, boundary_type,
+                       COALESCE(anchor_word, ''), COALESCE(note, '')
+                FROM ayah_count_notes''')
+            conn.execute('DROP TABLE ayah_count_notes')
+            conn.execute('ALTER TABLE ayah_count_notes_v4 RENAME TO ayah_count_notes')
+            conn.execute('CREATE INDEX IF NOT EXISTS idx_count_notes_surah ON ayah_count_notes(surah)')
+            conn.execute('CREATE INDEX IF NOT EXISTS idx_count_notes_surah_ayah ON ayah_count_notes(surah, kufi_ayah, id)')
 
-        has_notes = conn.execute(
-            "SELECT 1 FROM qiraat_variants WHERE source = 'shatibiyyah_durrah' LIMIT 1"
-        ).fetchone()
-        if has_notes:
-            from services.qiraat import _match_riwayat_in_note
+            has_notes = conn.execute(
+                "SELECT 1 FROM qiraat_variants WHERE source = 'shatibiyyah_durrah' LIMIT 1"
+            ).fetchone()
+            if has_notes:
+                from services.qiraat import _match_riwayat_in_note
 
-            rows = conn.execute(
-                '''SELECT DISTINCT surah, ayah, hafs_word, variant_text, note, rule_type
-                   FROM qiraat_variants
-                   WHERE source = 'shatibiyyah_durrah' '''
-            ).fetchall()
-            to_insert = []
-            for r in rows:
-                matched = _match_riwayat_in_note(r[4] or '')
-                if not matched:
-                    continue
-                target_keys = (
-                    ['_all']
-                    if len(matched) >= 10
-                    else [rk for rk in matched if rk in ('ishaq', 'idris')]
-                )
-                to_insert.extend(
-                    (r[0], r[1], rk, r[2], r[3], r[4], r[5], 'shatibiyyah_durrah')
-                    for rk in target_keys
-                )
-            if to_insert:
-                conn.executemany(
-                    '''INSERT OR IGNORE INTO qiraat_variants
-                       (surah, ayah, qiraa, hafs_word, variant_text, note, rule_type, source)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?)''',
-                    to_insert,
-                )
+                rows = conn.execute(
+                    '''SELECT DISTINCT surah, ayah, hafs_word, variant_text, note, rule_type
+                       FROM qiraat_variants
+                       WHERE source = 'shatibiyyah_durrah' '''
+                ).fetchall()
+                to_insert = []
+                for r in rows:
+                    matched = _match_riwayat_in_note(r[4] or '')
+                    if not matched:
+                        continue
+                    target_keys = ['_all'] if len(matched) >= 10 else matched
+                    to_insert.extend(
+                        (r[0], r[1], rk, r[2], r[3], r[4], r[5], 'shatibiyyah_durrah')
+                        for rk in target_keys
+                    )
+                conn.execute("DELETE FROM qiraat_variants WHERE source = 'shatibiyyah_durrah'")
+                if to_insert:
+                    conn.executemany(
+                        '''INSERT OR IGNORE INTO qiraat_variants
+                           (surah, ayah, qiraa, hafs_word, variant_text, note, rule_type, source)
+                           VALUES (?, ?, ?, ?, ?, ?, ?, ?)''',
+                        to_insert,
+                    )
 
-        conn.execute('PRAGMA user_version = 3')
-        conn.commit()
-
-    if version < 4:
-        conn.execute('''CREATE TABLE qiraat_variants_v4 (
-            id           INTEGER PRIMARY KEY AUTOINCREMENT,
-            surah        INTEGER NOT NULL,
-            ayah         INTEGER NOT NULL,
-            qiraa        TEXT NOT NULL,
-            hafs_word    TEXT NOT NULL DEFAULT '',
-            variant_text TEXT NOT NULL,
-            note         TEXT NOT NULL DEFAULT '',
-            rule_type    TEXT DEFAULT 'farsh',
-            source       TEXT DEFAULT 'curated',
-            UNIQUE(surah, ayah, qiraa, hafs_word, variant_text, note)
-        )''')
-        conn.execute('''INSERT OR IGNORE INTO qiraat_variants_v4
-            (id, surah, ayah, qiraa, hafs_word, variant_text, note, rule_type, source)
-            SELECT id, surah, ayah, qiraa, COALESCE(hafs_word, ''), variant_text,
-                   COALESCE(note, ''), rule_type, source
-            FROM qiraat_variants''')
-        conn.execute('DROP TABLE qiraat_variants')
-        conn.execute('ALTER TABLE qiraat_variants_v4 RENAME TO qiraat_variants')
-        conn.execute('CREATE INDEX IF NOT EXISTS idx_variants_surah_qiraa ON qiraat_variants(surah, qiraa)')
-        conn.execute('CREATE INDEX IF NOT EXISTS idx_variants_surah_qiraa_ayah ON qiraat_variants(surah, qiraa, ayah, id)')
-
-        conn.execute('''CREATE TABLE ayah_count_notes_v4 (
-            id              INTEGER PRIMARY KEY AUTOINCREMENT,
-            surah           INTEGER NOT NULL,
-            kufi_ayah       INTEGER NOT NULL,
-            counting_system TEXT NOT NULL,
-            boundary_type   TEXT NOT NULL,
-            anchor_word     TEXT NOT NULL DEFAULT '',
-            note            TEXT NOT NULL DEFAULT '',
-            UNIQUE(surah, kufi_ayah, counting_system, boundary_type, anchor_word)
-        )''')
-        conn.execute('''INSERT OR IGNORE INTO ayah_count_notes_v4
-            (id, surah, kufi_ayah, counting_system, boundary_type, anchor_word, note)
-            SELECT id, surah, kufi_ayah, counting_system, boundary_type,
-                   COALESCE(anchor_word, ''), COALESCE(note, '')
-            FROM ayah_count_notes''')
-        conn.execute('DROP TABLE ayah_count_notes')
-        conn.execute('ALTER TABLE ayah_count_notes_v4 RENAME TO ayah_count_notes')
-        conn.execute('CREATE INDEX IF NOT EXISTS idx_count_notes_surah ON ayah_count_notes(surah)')
-        conn.execute('CREATE INDEX IF NOT EXISTS idx_count_notes_surah_ayah ON ayah_count_notes(surah, kufi_ayah, id)')
-
-        has_notes = conn.execute(
-            "SELECT 1 FROM qiraat_variants WHERE source = 'shatibiyyah_durrah' LIMIT 1"
-        ).fetchone()
-        if has_notes:
-            from services.qiraat import _match_riwayat_in_note
-
-            rows = conn.execute(
-                '''SELECT DISTINCT surah, ayah, hafs_word, variant_text, note, rule_type
-                   FROM qiraat_variants
-                   WHERE source = 'shatibiyyah_durrah' '''
-            ).fetchall()
-            to_insert = []
-            for r in rows:
-                matched = _match_riwayat_in_note(r[4] or '')
-                if not matched:
-                    continue
-                target_keys = ['_all'] if len(matched) >= 10 else matched
-                to_insert.extend(
-                    (r[0], r[1], rk, r[2], r[3], r[4], r[5], 'shatibiyyah_durrah')
-                    for rk in target_keys
-                )
-            conn.execute("DELETE FROM qiraat_variants WHERE source = 'shatibiyyah_durrah'")
-            if to_insert:
-                conn.executemany(
-                    '''INSERT OR IGNORE INTO qiraat_variants
-                       (surah, ayah, qiraa, hafs_word, variant_text, note, rule_type, source)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?)''',
-                    to_insert,
-                )
-
-        conn.execute('PRAGMA user_version = 4')
-        conn.commit()
+            conn.execute('PRAGMA user_version = 4')
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
 
 
 def init_db(db_path: Path | str | None = None):

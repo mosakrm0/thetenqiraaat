@@ -338,14 +338,16 @@ def unified_translations_catalog() -> list[dict]:
 
     def _load_everyayah():
         out = {}
-        for track in everyayah_translation_tracks():
+        tracks = everyayah_translation_tracks()
+        by_id = {int(t['trackId']): t for t in tracks if t.get('trackId') is not None}
+        for track in tracks:
             lang = normalize_lang_code(track.get('language') or '')
             if not lang or lang == 'ar':
                 continue
             out.setdefault(lang, track)
         preferred_track_id_by_lang = {'en': 45, 'fa': 48, 'ur': 63, 'az': 50, 'bs': 72}
         for lang, tid in preferred_track_id_by_lang.items():
-            tr = everyayah_find_track(tid)
+            tr = by_id.get(tid)
             if tr:
                 out[lang] = tr
         return out
@@ -507,10 +509,27 @@ def fetch_translations_for_surah(surah_id: int, req_keys: list[str]) -> tuple[di
         }, local_max
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=6) as executor:
-        futures = [executor.submit(_fetch_one, k) for k in req_keys]
-        for fut in futures:
-            k, entry, l_max = fut.result()
-            result[k] = entry
+        future_map = [(k, executor.submit(_fetch_one, k)) for k in req_keys]
+        for k, fut in future_map:
+            try:
+                res_k, entry, l_max = fut.result()
+            except (concurrent.futures.CancelledError, requests.RequestException, sqlite3.Error, RuntimeError, TypeError, ValueError) as exc:
+                logger.warning('Translation fetch failed for %s (surah %s): %s', k, surah_id, exc)
+                res_k = k
+                meta = catalog.get(k) or {}
+                entry = {
+                    'key':          k,
+                    'mode':         'ayah-text',
+                    'name':         meta.get('name'),
+                    'englishName':  meta.get('englishName'),
+                    'source':       meta.get('source'),
+                    'language':     meta.get('language', ''),
+                    'direction':    meta.get('direction', 'ltr'),
+                    'fetch_status': 'error',
+                    'error':        str(exc),
+                }
+                l_max = 0
+            result[res_k] = entry
             max_ayah = max(max_ayah, l_max)
 
     for entry in result.values():

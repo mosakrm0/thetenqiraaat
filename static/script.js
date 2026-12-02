@@ -290,6 +290,7 @@ function filterSurahs(q) {
 }
 
 async function pickSurah(num, rangeOverride = null) {
+  if (!allSurahs.length) await loadSurahs();
   curSurah = allSurahs.find(s => s.number === num);
   if (!curSurah) return;
   closeSidebarOnMobile();

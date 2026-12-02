@@ -430,23 +430,29 @@ def _norm_ar_search(text: str) -> str:
 
 
 _SURAH_NAMES_NORM: dict[str, int] | None = None
+_surah_names_lock = threading.Lock()
 
 
 def _get_surah_name_map() -> dict[str, int]:
     global _SURAH_NAMES_NORM
-    if _SURAH_NAMES_NORM is None:
-        _SURAH_NAMES_NORM = {}
+    if _SURAH_NAMES_NORM is not None:
+        return _SURAH_NAMES_NORM
+    with _surah_names_lock:
+        if _SURAH_NAMES_NORM is not None:
+            return _SURAH_NAMES_NORM
+        local_map: dict[str, int] = {}
         try:
             items = json.loads((DATA_DIR / 'surahs.json').read_text(encoding='utf-8'))
             for s in items:
                 nm = _norm_ar_search(s.get('name') or '')
                 nm_no_sura = re.sub(r'^سوره\s*', '', nm).strip()
                 if nm_no_sura:
-                    _SURAH_NAMES_NORM[nm_no_sura] = int(s['number'])
+                    local_map[nm_no_sura] = int(s['number'])
                 if nm:
-                    _SURAH_NAMES_NORM[nm] = int(s['number'])
+                    local_map[nm] = int(s['number'])
         except (KeyError, OSError, TypeError, ValueError) as exc:
             logger.debug('Failed to load surahs.json for name map: %s', exc)
+        _SURAH_NAMES_NORM = local_map
     return _SURAH_NAMES_NORM
 
 

@@ -20,7 +20,9 @@ COPY static ./static
 
 RUN addgroup -S appgroup && adduser -S appuser -G appgroup \
     && mkdir -p /app/.cache \
-    && chown -R appuser:appgroup /app
+    && chown -R root:appgroup /app \
+    && chmod -R a+rX,go-w /app \
+    && chown -R appuser:appgroup /app/.cache
 
 USER appuser
 
@@ -29,4 +31,6 @@ EXPOSE 7860
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
   CMD python -c "import os, urllib.request; urllib.request.urlopen(f'http://127.0.0.1:{os.environ.get(\"PORT\", \"7860\")}/healthz', timeout=3)" || exit 1
 
+# For multi-worker Gunicorn, set RATELIMIT_STORAGE_URI (e.g. redis://...) for global rate limiting
+# and TRUST_PROXY_COUNT (e.g. 1) when deployed behind a reverse proxy.
 CMD ["sh", "-c", "python -c 'from app import init_db; init_db()' && exec gunicorn -w 4 --threads 2 --timeout 60 -b 0.0.0.0:${PORT:-7860} app:app"]

@@ -162,8 +162,13 @@ def seed(start_surah=1, end_surah=114, pause=0.1, qiraa_filter: set[str] | None 
                     if not force:
                         c.execute('SELECT COUNT(*) FROM ayahs WHERE surah = ? AND qiraa = ?', (surah, q['key']))
                         existing_cnt = c.fetchone()[0]
-                        if q['source'] == 'kfgqpc' and q['textId'] in kfgqpc_cache:
-                            expected_cnt = len(kfgqpc_cache[q['textId']].get(surah, {}))
+                        if q['source'] == 'kfgqpc':
+                            if q['textId'] not in kfgqpc_cache:
+                                try:
+                                    load_kfgqpc_by_surah(session, q['textId'], kfgqpc_cache)
+                                except (requests.RequestException, TypeError, ValueError) as err:
+                                    logger.warning('Failed to preload KFGQPC dataset for %s: %s', q['key'], err)
+                            expected_cnt = len(kfgqpc_cache.get(q['textId'], {}).get(surah, {}))
                         elif q.get('countingSystem') == 'kufi':
                             expected_cnt = kufi_counts.get(surah, 0)
                         else:

@@ -15,8 +15,7 @@ jobs:
 
       - name: Install dependencies
         run: |
-          pip install -r requirements.txt
-          pip install pytest ruff pip-audit
+          pip install -r requirements-dev.txt
 
       - name: Lint & dependency audit
         run: |
@@ -42,7 +41,8 @@ jobs:
       - name: Health check
         run: |
           sleep 15
-          curl --fail --retry 10 --retry-connrefused --retry-delay 3 http://localhost:7860/
+          curl --fail --retry 10 --retry-connrefused --retry-delay 3 http://localhost:7860/healthz
+          curl --fail --retry 3 --retry-connrefused --retry-delay 2 http://localhost:7860/
 
       - name: View container logs (on failure)
         if: failure()
