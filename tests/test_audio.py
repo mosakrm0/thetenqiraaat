@@ -210,6 +210,38 @@ class TestAudioService(unittest.TestCase):
             self.assertEqual(audio_svc.qdc_get_chapter_reciters_for_qiraa('hafs'), [])
             self.assertEqual(mock_sess.return_value.get.call_count, 2)
 
+    def test_qa003_qf_get_token_avoids_double_refresh(self):
+        with patch('services.audio.qf_request_token', return_value=('fresh_tok', 3600)) as mock_req:
+            with audio_svc._qf_token_lock:
+                audio_svc._qf_token['value'] = 'new_tok'
+                audio_svc._qf_token['expires_at'] = 9999999999.0
+
+            tok = audio_svc.qf_get_token(object(), force_refresh=True, failed_token='old_tok')
+            self.assertEqual(tok, 'new_tok')
+            mock_req.assert_not_called()
+
+            with audio_svc._qf_token_lock:
+                audio_svc._qf_token['value'] = 'old_tok'
+                audio_svc._qf_token['expires_at'] = 9999999999.0
+
+            tok2 = audio_svc.qf_get_token(object(), force_refresh=True, failed_token='old_tok')
+            self.assertEqual(tok2, 'fresh_tok')
+            mock_req.assert_called_once()
+
+    def test_qa008_resolve_surah_audio_error_shapes(self):
+        res_invalid = audio_svc.resolve_surah_audio('invalid_key', 1)
+        self.assertFalse(res_invalid['available'])
+        self.assertEqual(res_invalid['reason'], 'invalid_qiraa')
+        self.assertIn('error', res_invalid)
+
+        with patch('services.audio.list_reciters_for_qiraa', return_value=[]), \
+             patch('services.audio.mp3quran_surah_audio', return_value=None), \
+             patch('services.audio.qdc_surah_audio', return_value=None):
+            res_missing = audio_svc._resolve_default_surah_audio('hafs', 1)
+            self.assertFalse(res_missing['available'])
+            self.assertEqual(res_missing['reason'], 'not_found')
+            self.assertIn('error', res_missing)
+
 
 if __name__ == '__main__':
     unittest.main()

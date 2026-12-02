@@ -3,6 +3,7 @@ import ipaddress
 import json
 import logging
 import re
+import socket
 import sqlite3
 import threading
 import time
@@ -250,3 +251,32 @@ def is_allowed_audio_url(url: str) -> bool:
         return True
     # Allow known *.mp3quran.net audio server subdomains (e.g., server6..server16, cdn, download)
     return bool(_MP3QURAN_SUBDOMAIN_RE.match(host))
+
+
+def is_public_audio_host(url: str) -> bool:
+    """Resolve hostname via DNS and reject private, loopback, link-local, or unresolvable IPs."""
+    try:
+        hostname = (urlparse(url).hostname or '').lower()
+    except (AttributeError, TypeError, ValueError):
+        return False
+    if not hostname:
+        return False
+    try:
+        infos = socket.getaddrinfo(hostname, 443, type=socket.SOCK_STREAM)
+    except OSError:
+        return False
+    if not infos:
+        return False
+    for info in infos:
+        sockaddr = info[4]
+        if not sockaddr:
+            return False
+        ip_str = sockaddr[0].split('%', 1)[0]
+        try:
+            ip = ipaddress.ip_address(ip_str)
+        except ValueError:
+            return False
+        addr = getattr(ip, 'ipv4_mapped', None) or ip
+        if not addr.is_global:
+            return False
+    return True

@@ -349,7 +349,7 @@ class TestAppRoutes(unittest.TestCase):
         r206.status_code = 206
         r206.headers = {'Content-Length': '4', 'Content-Type': 'audio/mpeg', 'Content-Range': 'bytes 0-3/100'}
         r206.iter_content.return_value = [b'ID3\x03']
-        with patch('app.get_proxy_http_session') as gs:
+        with patch('app.get_proxy_http_session') as gs, patch('app.is_public_audio_host', return_value=True):
             gs.return_value.get.return_value = r206
             resp206 = self.client.get('/api/audio-proxy?url=https://everyayah.com/data/001001.mp3', headers={'Range': 'bytes=0-3'})
             self.assertEqual(resp206.status_code, 206)
@@ -365,7 +365,7 @@ class TestAppRoutes(unittest.TestCase):
             mock_resp.status_code = status
             mock_resp.headers = hdrs
             mock_resp.iter_content.return_value = [b'<html>x</html>']
-            with patch('app.get_proxy_http_session') as gs:
+            with patch('app.get_proxy_http_session') as gs, patch('app.is_public_audio_host', return_value=True):
                 gs.return_value.get.return_value = mock_resp
                 resp = self.client.get('/api/audio-proxy?url=https://everyayah.com/data/001001.mp3')
                 self.assertEqual(resp.status_code, 502)
@@ -519,7 +519,7 @@ class TestAppRoutes(unittest.TestCase):
         mock_resp.status_code = 200
         mock_resp.headers = {'Content-Length': '4', 'Content-Type': 'audio/mpeg'}
         mock_resp.iter_content.return_value = [b'ID3\x03']
-        with patch('app.get_proxy_http_session') as gs:
+        with patch('app.get_proxy_http_session') as gs, patch('app.is_public_audio_host', return_value=True):
             gs.return_value.get.return_value = mock_resp
             self.client.get('/api/audio-proxy?url=https://everyayah.com/data/001001.mp3', headers={'Range': 'bytes=-'})
             self.assertEqual(gs.return_value.get.call_args.kwargs.get('headers'), {})
@@ -617,6 +617,49 @@ class TestRealQuranDbInvariants(unittest.TestCase):
         first = app_mod._get_kufi_aligned_surah(2, 'warsh', hafs, warsh)
         second = app_mod._get_kufi_aligned_surah(2, 'warsh', hafs, warsh)
         self.assertIs(first, second)
+
+    def test_qa001_dockerfile_hardening(self):
+        dockerfile = (Path(__file__).resolve().parent.parent / 'Dockerfile').read_text(encoding='utf-8')
+        self.assertNotIn('chown -R appuser:appgroup /app\n', dockerfile)
+        self.assertIn('chown -R appuser:appgroup /app/.cache /app/db', dockerfile)
+        self.assertIn('ENV DB_PATH=/app/db/quran.db', dockerfile)
+
+    def test_qa005_is_public_audio_host_and_proxy_block(self):
+        from services.http_client import is_public_audio_host
+
+        for private_ip in ('127.0.0.1', '10.0.0.1', '169.254.169.254', '::1', '::ffff:127.0.0.1'):
+            with patch('services.http_client.socket.getaddrinfo', return_value=[(2, 1, 6, '', (private_ip, 0))]):
+                self.assertFalse(is_public_audio_host('everyayah.com'))
+
+        with patch('services.http_client.socket.getaddrinfo', side_effect=OSError('dns fail')):
+            self.assertFalse(is_public_audio_host('everyayah.com'))
+
+        with patch('services.http_client.socket.getaddrinfo', return_value=[(2, 1, 6, '', ('93.184.216.34', 0))]):
+            self.assertTrue(is_public_audio_host('everyayah.com'))
+
+        app_mod.app.config['TESTING'] = True
+        app_mod.limiter.enabled = False
+        client = app_mod.app.test_client()
+        with patch('app.is_public_audio_host', return_value=False):
+            res = client.get('/api/audio-proxy?url=https://everyayah.com/data/001001.mp3')
+            self.assertEqual(res.status_code, 400)
+
+    def test_qa006_csp_style_src_elem(self):
+        app_mod.app.config['TESTING'] = True
+        app_mod.limiter.enabled = False
+        client = app_mod.app.test_client()
+        res = client.get('/api/qiraat')
+        csp = res.headers.get('Content-Security-Policy', '')
+        self.assertIn("style-src-elem 'self' https://fonts.googleapis.com https://cdn.jsdelivr.net", csp)
+
+    def test_qa007_disable_app_gzip(self):
+        app_mod.app.config['TESTING'] = True
+        app_mod.limiter.enabled = False
+        client = app_mod.app.test_client()
+        with patch.object(app_mod, 'ENABLE_APP_GZIP', False):
+            res = client.get('/api/qiraat', headers={'Accept-Encoding': 'gzip'})
+            self.assertEqual(res.status_code, 200)
+            self.assertNotEqual(res.headers.get('Content-Encoding'), 'gzip')
 
 
 if __name__ == '__main__':

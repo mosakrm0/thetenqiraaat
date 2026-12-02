@@ -25,6 +25,10 @@ logger = logging.getLogger(__name__)
 _SAFE_EDITION_RE = re.compile(r'^[a-zA-Z0-9._-]+$')
 
 
+def _is_safe_edition(edition: object) -> bool:
+    return isinstance(edition, str) and bool(_SAFE_EDITION_RE.match(edition)) and edition != '.' and '..' not in edition
+
+
 def _everyayah_is_translation_track(name: str, subfolder: str) -> bool:
     n = (name or '').lower()
     s = (subfolder or '').lower()
@@ -157,7 +161,7 @@ def alquran_translation_editions() -> list[dict]:
         if not isinstance(row, dict):
             continue
         identifier = row.get('identifier')
-        if not isinstance(identifier, str) or not identifier or not _SAFE_EDITION_RE.match(identifier):
+        if not _is_safe_edition(identifier):
             continue
         items.append({
             'key':         f'alquran:{identifier}',
@@ -193,7 +197,7 @@ def fawaz_translation_editions() -> list[dict]:
         if not isinstance(row, dict):
             continue
         name = row.get('name')
-        if not isinstance(name, str) or not name or not _SAFE_EDITION_RE.match(name):
+        if not _is_safe_edition(name):
             continue
         # Skip Arabic recitation datasets and duplicate -la / -lad transliteration variants
         if name.startswith('ara-') or name.endswith(('-la', '-lad')):
@@ -218,14 +222,25 @@ def fawaz_translation_editions() -> list[dict]:
 
 
 def fetch_alquran_edition_ayahs(surah_id: int, edition: str) -> tuple[dict[int, str], str | None]:
+    if not _is_safe_edition(edition):
+        return {}, 'Invalid edition'
+    if isinstance(surah_id, bool):
+        return {}, 'Invalid surah'
+    try:
+        surah_num = int(surah_id)
+    except (TypeError, ValueError):
+        return {}, 'Invalid surah'
+    if not (1 <= surah_num <= 114):
+        return {}, 'Invalid surah'
+
     cache = get_cache()
-    cache_key = f'tr_alquran_{edition}_{surah_id}'
+    cache_key = f'tr_alquran_{edition}_{surah_num}'
     cached = cache.get(cache_key)
     if isinstance(cached, dict) and cached:
         return cached, None
 
     session = get_http_session()
-    url = f'https://api.alquran.cloud/v1/surah/{surah_id}/{edition}'
+    url = f'https://api.alquran.cloud/v1/surah/{surah_num}/{edition}'
     try:
         resp = session.get(url, timeout=REQUEST_TIMEOUT)
         resp.raise_for_status()
@@ -254,14 +269,25 @@ def fetch_alquran_edition_ayahs(surah_id: int, edition: str) -> tuple[dict[int, 
 
 
 def fetch_fawaz_edition_ayahs(surah_id: int, edition: str) -> tuple[dict[int, str], str | None]:
+    if not _is_safe_edition(edition):
+        return {}, 'Invalid edition'
+    if isinstance(surah_id, bool):
+        return {}, 'Invalid surah'
+    try:
+        surah_num = int(surah_id)
+    except (TypeError, ValueError):
+        return {}, 'Invalid surah'
+    if not (1 <= surah_num <= 114):
+        return {}, 'Invalid surah'
+
     cache = get_cache()
-    cache_key = f'tr_fawaz_{edition}_{surah_id}'
+    cache_key = f'tr_fawaz_{edition}_{surah_num}'
     cached = cache.get(cache_key)
     if isinstance(cached, dict) and cached:
         return cached, None
 
     session = get_http_session()
-    url = f'https://raw.githubusercontent.com/fawazahmed0/quran-api/refs/heads/1/editions/{edition}/{surah_id}.json'
+    url = f'https://raw.githubusercontent.com/fawazahmed0/quran-api/refs/heads/1/editions/{edition}/{surah_num}.json'
     try:
         resp = session.get(url, timeout=REQUEST_TIMEOUT)
         resp.raise_for_status()

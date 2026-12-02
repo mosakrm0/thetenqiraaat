@@ -6,7 +6,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-ENV PORT=7860
+ENV PORT=7860 \
+    DB_PATH=/app/db/quran.db
 
 COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
@@ -14,17 +15,15 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY config.py db.py app.py seed_db.py ./
 COPY services ./services
 COPY data ./data
-COPY quran.db ./
+COPY quran.db ./db/quran.db
 COPY templates ./templates
 COPY static ./static
 
 RUN addgroup -S appgroup && adduser -S appuser -G appgroup \
-    && mkdir -p /app/.cache \
+    && mkdir -p /app/.cache /app/db \
     && chown -R root:appgroup /app \
     && chmod -R a+rX,go-w /app \
-    && chown -R appuser:appgroup /app/.cache
-
-RUN chown -R appuser:appgroup /app
+    && chown -R appuser:appgroup /app/.cache /app/db
 
 USER appuser
 

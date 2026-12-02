@@ -59,6 +59,9 @@ python app.py
 ### Environment Variables
 - `RATELIMIT_STORAGE_URI` — Flask-Limiter storage backend (defaults to `memory://`; **for multi-worker Gunicorn, configure a shared store such as Redis** e.g. `redis://localhost:6379/0` so rate limits are enforced globally across workers).
 - `TRUST_PROXY_COUNT` — number of trusted reverse-proxy hops for `ProxyFix` (defaults to `0`; **set to `1` or the exact hop count when deploying behind Nginx, Cloud Run, or Firebase Hosting** so HSTS and per-client rate limiting work accurately).
+- `DB_PATH` — path to the SQLite database file (defaults to `quran.db` in the repo root; set to `/app/db/quran.db` in Docker).
+- `ENABLE_APP_GZIP` — enable app-level gzip compression in `@app.after_request` (defaults to `true`).
+- `MAX_GZIP_BUFFER_BYTES` — maximum response body size in bytes buffered for app-level gzip compression (defaults to `5242880` / 5 MB, minimum `65536`).
 - `MAX_TRANSLATIONS_PER_REQUEST` — maximum translation keys accepted per `/api/translations/surah/<id>` request (defaults to `12`).
 - `SAFE_CACHE_MAX_ENTRIES` — maximum entries retained in `SafeDiskCache` before oldest-entry eviction (defaults to `5000`, minimum `100`).
 - `QURAN_API_TIMEOUT` / `QURAN_API_RETRIES` — upstream request timeout (default `12s`) and retry count (default `2`).

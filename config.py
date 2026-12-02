@@ -2,7 +2,7 @@ import os
 from pathlib import Path
 
 BASE_DIR = Path(__file__).parent
-DB_PATH = BASE_DIR / 'quran.db'
+DB_PATH = Path(os.getenv('DB_PATH', str(BASE_DIR / 'quran.db')))
 DATA_DIR = BASE_DIR / 'data'
 CACHE_DIR = BASE_DIR / '.cache'
 
@@ -39,6 +39,8 @@ REQUEST_TIMEOUT = _env_float('QURAN_API_TIMEOUT', 12.0, min_val=1.0)
 REQUEST_RETRIES = _env_int('QURAN_API_RETRIES', 2, min_val=0)
 SAFE_CACHE_MAX_ENTRIES = _env_int('SAFE_CACHE_MAX_ENTRIES', 5000, min_val=100)
 MAX_AUDIO_PROXY_BYTES = 50 * 1024 * 1024  # 50 MB safety cap
+ENABLE_APP_GZIP = os.getenv('ENABLE_APP_GZIP', 'true').strip().lower() in ('1', 'true', 'yes')
+MAX_GZIP_BUFFER_BYTES = _env_int('MAX_GZIP_BUFFER_BYTES', 5 * 1024 * 1024, min_val=65536)
 
 KFGQPC_CACHE_TTL_SEC = 60 * 60 * 12
 EVERYAYAH_RECITATIONS_URL = 'https://everyayah.com/data/recitations.js'

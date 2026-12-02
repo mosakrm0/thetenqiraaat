@@ -1,7 +1,9 @@
 import gzip
 import json
 import logging
+import os
 import re
+import sys
 import threading
 from collections import OrderedDict
 
@@ -15,9 +17,11 @@ from config import (
     ALLOWED_AUDIO_HOSTS,
     DATA_DIR,
     DB_PATH,
+    ENABLE_APP_GZIP,
     IMAMS,
     KFGQPC_JSON_URLS,
     MAX_AUDIO_PROXY_BYTES,
+    MAX_GZIP_BUFFER_BYTES,
     MAX_TRANSLATIONS_PER_REQUEST,
     QIRAAT,
     QIRAAT_BY_KEY,
@@ -41,6 +45,7 @@ from services.http_client import (
     get_http_session,
     get_proxy_http_session,
     is_allowed_audio_url,
+    is_public_audio_host,
 )
 from services.qf_qiraat import (
     qf_get_juncture_detail,
@@ -78,11 +83,19 @@ limiter = Limiter(
     app=app,
     storage_uri=RATELIMIT_STORAGE_URI,
 )
+if RATELIMIT_STORAGE_URI == 'memory://' and (
+    'gunicorn' in sys.modules or 'gunicorn' in os.getenv('SERVER_SOFTWARE', '').lower()
+):
+    logger.warning(
+        'Flask-Limiter is using memory:// storage under Gunicorn; '
+        'configure RATELIMIT_STORAGE_URI (e.g., redis://...) for global rate limiting across workers.'
+    )
 
 _CSP_POLICY = (
     "default-src 'self'; "
     "script-src 'self'; "
     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdn.jsdelivr.net; "
+    "style-src-elem 'self' https://fonts.googleapis.com https://cdn.jsdelivr.net; "
     "font-src 'self' data: https://fonts.gstatic.com https://cdn.jsdelivr.net; "
     "img-src 'self' data: https:; "
     "media-src 'self' https: blob: data:; "
@@ -106,26 +119,29 @@ def _apply_security_and_compression(response: Response) -> Response:
         response.headers.setdefault('Strict-Transport-Security', 'max-age=31536000; includeSubDomains')
 
     if (
-        not response.direct_passthrough
+        ENABLE_APP_GZIP
+        and not response.direct_passthrough
         and response.status_code == 200
         and 'Content-Encoding' not in response.headers
         and 'gzip' in (request.headers.get('Accept-Encoding') or '').lower()
     ):
         ct = (response.content_type or '').split(';', 1)[0].strip().lower()
         if any(ct.startswith(p) for p in _COMPRESSIBLE_PREFIXES):
-            raw = response.get_data()
-            if len(raw) >= 1024:
-                compressed = gzip.compress(raw, compresslevel=6)
-                if len(compressed) < len(raw):
-                    response.set_data(compressed)
-                    response.headers['Content-Encoding'] = 'gzip'
-                    response.headers['Content-Length'] = str(len(compressed))
-                    vary = response.headers.get('Vary')
-                    if vary:
-                        if 'accept-encoding' not in vary.lower():
-                            response.headers['Vary'] = f'{vary}, Accept-Encoding'
-                    else:
-                        response.headers['Vary'] = 'Accept-Encoding'
+            content_len = response.calculate_content_length()
+            if content_len is None or content_len <= MAX_GZIP_BUFFER_BYTES:
+                raw = response.get_data()
+                if 1024 <= len(raw) <= MAX_GZIP_BUFFER_BYTES:
+                    compressed = gzip.compress(raw, compresslevel=6)
+                    if len(compressed) < len(raw):
+                        response.set_data(compressed)
+                        response.headers['Content-Encoding'] = 'gzip'
+                        response.headers['Content-Length'] = str(len(compressed))
+                        vary = response.headers.get('Vary')
+                        if vary:
+                            if 'accept-encoding' not in vary.lower():
+                                response.headers['Vary'] = f'{vary}, Accept-Encoding'
+                        else:
+                            response.headers['Vary'] = 'Accept-Encoding'
     return response
 
 
@@ -954,7 +970,7 @@ def audio_proxy():
     url = request.args.get('url', '').strip()
     if not url:
         return jsonify({'error': 'Missing url parameter'}), 400
-    if not is_allowed_audio_url(url):
+    if not is_allowed_audio_url(url) or not is_public_audio_host(url):
         return jsonify({'error': 'URL not allowed'}), 400
 
     req_headers = {}

@@ -77,13 +77,20 @@ def qf_qiraat_request_token(session: requests.Session) -> tuple[str, float]:
     return access_token, time.time() + expires_in
 
 
-def qf_qiraat_get_token(session: requests.Session, force_refresh: bool = False) -> str:
+def qf_qiraat_get_token(
+    session: requests.Session,
+    force_refresh: bool = False,
+    failed_token: str | None = None,
+) -> str:
     """Return a cached or freshly requested production OAuth2 token for qiraat.read."""
     if not qf_qiraat_is_enabled():
         raise RuntimeError('Quran Foundation Qiraat integration is not enabled')
     with _qf_qiraat_token_lock:
-        if not force_refresh and _qf_qiraat_token_valid():
-            return str(_qf_qiraat_token['value'])
+        current = _qf_qiraat_token.get('value')
+        if _qf_qiraat_token_valid() and (
+            not force_refresh or (failed_token is not None and current != failed_token)
+        ):
+            return str(current)
         token, exp = qf_qiraat_request_token(session)
         _qf_qiraat_token['value'] = token
         _qf_qiraat_token['exp'] = exp
@@ -106,7 +113,7 @@ def qf_qiraat_api_get(
     url = f"{config.QF_API_BASES['production']}{path}"
     resp = session.get(url, params=params or {}, headers=headers, timeout=config.REQUEST_TIMEOUT)
     if resp.status_code == 401 and retry_401:
-        token = qf_qiraat_get_token(session, force_refresh=True)
+        token = qf_qiraat_get_token(session, force_refresh=True, failed_token=token)
         headers['x-auth-token'] = token
         resp = session.get(url, params=params or {}, headers=headers, timeout=config.REQUEST_TIMEOUT)
     if resp.status_code == 403:

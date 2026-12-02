@@ -154,12 +154,15 @@ def qf_request_token(session):
     return access_token, time.time() + max(60, int(payload.get('expires_in', 3600)))
 
 
-def qf_get_token(session, force_refresh: bool = False):
+def qf_get_token(session, force_refresh: bool = False, failed_token: str | None = None):
     if not qf_is_enabled():
         raise RuntimeError('Quran Foundation integration is not configured')
     with _qf_token_lock:
-        if not force_refresh and qf_token_valid():
-            return _qf_token['value']
+        current = _qf_token.get('value')
+        if qf_token_valid() and (
+            not force_refresh or (failed_token is not None and current != failed_token)
+        ):
+            return current
         token, exp = qf_request_token(session)
         _qf_token['value'] = token
         _qf_token['exp'] = exp
@@ -182,7 +185,7 @@ def qf_api_get(session, path: str, params=None, retry_401: bool = True):
     url = f"{qf_api_base_url()}{path}"
     resp = session.get(url, params=params or {}, headers=headers, timeout=REQUEST_TIMEOUT)
     if resp.status_code == 401 and retry_401:
-        token = qf_get_token(session, force_refresh=True)
+        token = qf_get_token(session, force_refresh=True, failed_token=token)
         headers['x-auth-token'] = token
         resp = session.get(url, params=params or {}, headers=headers, timeout=REQUEST_TIMEOUT)
     resp.raise_for_status()
@@ -1056,7 +1059,7 @@ def resolve_surah_audio(qiraa_key: str, surah_id: int, reciter_id: str | None = 
       Tier 4 (surah):       MP3Quran full-surah MP3 fallback
     """
     if qiraa_key not in QIRAAT_BY_KEY:
-        return {'available': False, 'error': 'Invalid qiraa'}
+        return {'available': False, 'reason': 'invalid_qiraa', 'error': 'Invalid qiraa'}
 
     if reciter_id:
         specific = _resolve_specific_reciter(qiraa_key, surah_id, reciter_id)
@@ -1177,4 +1180,4 @@ def _resolve_default_surah_audio(qiraa_key: str, surah_id: int) -> dict:
             'surah_url':    cand['surah_url'],
         }
 
-    return {'available': False, 'reason': 'not_found'}
+    return {'available': False, 'reason': 'not_found', 'error': 'Audio not found'}

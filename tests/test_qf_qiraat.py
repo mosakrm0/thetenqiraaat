@@ -356,6 +356,27 @@ class TestQFQiraatService(unittest.TestCase):
             v_res = self.client.get('/api/qiraat/verse/1/4').get_json()
             self.assertEqual(v_res['junctures'][0]['readings'][0]['riwayat'], ['hisham'])
 
+    def test_qa003_token_refresh_avoids_double_refresh(self):
+        with patch.object(config, 'QF_QIRAAT_ENABLED', True), \
+             patch.object(config, 'QF_CLIENT_ID', 'cid'), \
+             patch.object(config, 'QF_CLIENT_SECRET', 'sec'), \
+             patch('services.qf_qiraat.qf_qiraat_request_token', return_value=('fresh_tok', 3600)) as mock_req:
+            with qf_svc._qf_qiraat_token_lock:
+                qf_svc._qf_qiraat_token['value'] = 'new_tok'
+                qf_svc._qf_qiraat_token['expires_at'] = 9999999999.0
+
+            tok = qf_svc.qf_qiraat_get_token(MagicMock(), force_refresh=True, failed_token='old_tok')
+            self.assertEqual(tok, 'new_tok')
+            mock_req.assert_not_called()
+
+            with qf_svc._qf_qiraat_token_lock:
+                qf_svc._qf_qiraat_token['value'] = 'old_tok'
+                qf_svc._qf_qiraat_token['expires_at'] = 9999999999.0
+
+            tok2 = qf_svc.qf_qiraat_get_token(MagicMock(), force_refresh=True, failed_token='old_tok')
+            self.assertEqual(tok2, 'fresh_tok')
+            mock_req.assert_called_once()
+
 
 if __name__ == '__main__':
     unittest.main()

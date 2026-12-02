@@ -202,8 +202,9 @@ def _migrate_db(conn: sqlite3.Connection):
 
 def init_db(db_path: Path | str | None = None):
     target = str(db_path or DB_PATH)
-    conn = sqlite3.connect(target, timeout=5.0)
+    conn = sqlite3.connect(target, timeout=30.0)
     try:
+        conn.execute('PRAGMA busy_timeout=30000;')
         conn.execute('PRAGMA journal_mode=WAL;')
         c = conn.cursor()
         c.execute('''CREATE TABLE IF NOT EXISTS ayahs (

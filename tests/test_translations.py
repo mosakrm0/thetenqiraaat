@@ -134,6 +134,24 @@ class TestTranslationsService(unittest.TestCase):
         self.assertTrue(txt.startswith('قُلْ هُوَ'))
         self.assertFalse(txt.endswith('١'))
 
+    def test_qa004_direct_fetchers_reject_unsafe_edition_and_surah(self):
+        with patch('services.translations.get_http_session') as mock_sess:
+            mock_sess.return_value.get.side_effect = AssertionError('HTTP should not be called')
+            for bad_ed in ('../secret', '..', '.', 'en/../../x'):
+                a1, e1 = tr_svc.fetch_alquran_edition_ayahs(1, bad_ed)
+                a2, e2 = tr_svc.fetch_fawaz_edition_ayahs(1, bad_ed)
+                self.assertEqual(a1, {})
+                self.assertTrue(e1)
+                self.assertEqual(a2, {})
+                self.assertTrue(e2)
+            for bad_surah in (0, 115, 'abc'):
+                a1, e1 = tr_svc.fetch_alquran_edition_ayahs(bad_surah, 'en.sahih')
+                a2, e2 = tr_svc.fetch_fawaz_edition_ayahs(bad_surah, 'eng-sahih')
+                self.assertEqual(a1, {})
+                self.assertTrue(e1)
+                self.assertEqual(a2, {})
+                self.assertTrue(e2)
+
 
 if __name__ == '__main__':
     unittest.main()
