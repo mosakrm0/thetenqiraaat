@@ -3,6 +3,7 @@ import json
 import logging
 import os
 import re
+import sqlite3
 import sys
 import threading
 from collections import OrderedDict
@@ -33,6 +34,7 @@ from db import get_db_connection, init_db
 from services.audio import (
     everyayah_ayah_count_for_surah,
     everyayah_build_ayah_url,
+    get_qiraa_surah_ayah_count,
     get_surah_ayah_count,
     list_reciters_for_qiraa,
     qf_get_ayah_audio_url,
@@ -81,6 +83,7 @@ if TRUST_PROXY_COUNT > 0:
 limiter = Limiter(
     get_remote_address,
     app=app,
+    default_limits=['600 per hour', '120 per minute'],
     storage_uri=RATELIMIT_STORAGE_URI,
 )
 if RATELIMIT_STORAGE_URI == 'memory://' and (
@@ -118,66 +121,95 @@ def _apply_security_and_compression(response: Response) -> Response:
     if request.is_secure:
         response.headers.setdefault('Strict-Transport-Security', 'max-age=31536000; includeSubDomains')
 
+    ct = (response.content_type or '').split(';', 1)[0].strip().lower()
+    if ct == 'text/html':
+        response.headers.setdefault('Cache-Control', 'no-cache')
+
     if (
         ENABLE_APP_GZIP
         and not response.direct_passthrough
         and response.status_code == 200
         and 'Content-Encoding' not in response.headers
         and 'gzip' in (request.headers.get('Accept-Encoding') or '').lower()
+        and any(ct.startswith(p) for p in _COMPRESSIBLE_PREFIXES)
     ):
-        ct = (response.content_type or '').split(';', 1)[0].strip().lower()
-        if any(ct.startswith(p) for p in _COMPRESSIBLE_PREFIXES):
-            content_len = response.calculate_content_length()
-            if content_len is None or content_len <= MAX_GZIP_BUFFER_BYTES:
-                raw = response.get_data()
-                if 1024 <= len(raw) <= MAX_GZIP_BUFFER_BYTES:
-                    compressed = gzip.compress(raw, compresslevel=6)
-                    if len(compressed) < len(raw):
-                        response.set_data(compressed)
-                        response.headers['Content-Encoding'] = 'gzip'
-                        response.headers['Content-Length'] = str(len(compressed))
-                        vary = response.headers.get('Vary')
-                        if vary:
-                            if 'accept-encoding' not in vary.lower():
-                                response.headers['Vary'] = f'{vary}, Accept-Encoding'
-                        else:
-                            response.headers['Vary'] = 'Accept-Encoding'
+        content_len = response.calculate_content_length()
+        if content_len is None or content_len <= MAX_GZIP_BUFFER_BYTES:
+            raw = response.get_data()
+            if 1024 <= len(raw) <= MAX_GZIP_BUFFER_BYTES:
+                compressed = gzip.compress(raw, compresslevel=6)
+                if len(compressed) < len(raw):
+                    response.set_data(compressed)
+                    response.headers['Content-Encoding'] = 'gzip'
+                    response.headers['Content-Length'] = str(len(compressed))
+                    vary = response.headers.get('Vary')
+                    if vary:
+                        if 'accept-encoding' not in vary.lower():
+                            response.headers['Vary'] = f'{vary}, Accept-Encoding'
+                    else:
+                        response.headers['Vary'] = 'Accept-Encoding'
     return response
 
 
-@app.errorhandler(400)
-def _handle_400(err):
+def _render_error(status_code: int, api_msg: str, title: str, message: str):
     if request.path.startswith('/api/'):
-        return jsonify({'error': 'Bad request'}), 400
-    return err
+        return jsonify({'error': api_msg}), status_code
+    return render_template(
+        'error.html',
+        status_code=status_code,
+        title=title,
+        message=message,
+    ), status_code
+
+
+@app.errorhandler(400)
+def _handle_400(_err):
+    return _render_error(
+        400,
+        'Bad request',
+        'طلب غير صالح',
+        'تعذر معالجة الطلب لعدم صحة المعطيات المرسلة.',
+    )
 
 
 @app.errorhandler(404)
-def _handle_404(err):
-    if request.path.startswith('/api/'):
-        return jsonify({'error': 'Not found'}), 404
-    return err
+def _handle_404(_err):
+    return _render_error(
+        404,
+        'Not found',
+        'الصفحة غير موجودة',
+        'عذراً، الصفحة التي طلبتها غير موجودة أو تم نقلها.',
+    )
 
 
 @app.errorhandler(405)
-def _handle_405(err):
-    if request.path.startswith('/api/'):
-        return jsonify({'error': 'Method not allowed'}), 405
-    return err
+def _handle_405(_err):
+    return _render_error(
+        405,
+        'Method not allowed',
+        'طريقة الطلب غير مسموحة',
+        'طريقة الطلب المستخدمة غير مدعومة لهذا المسار.',
+    )
 
 
 @app.errorhandler(429)
-def _handle_429(err):
-    if request.path.startswith('/api/'):
-        return jsonify({'error': 'Rate limit exceeded'}), 429
-    return err
+def _handle_429(_err):
+    return _render_error(
+        429,
+        'Rate limit exceeded',
+        'تم تجاوز حد الطلبات',
+        'أرسلت عدداً كبيراً من الطلبات خلال فترة قصيرة. يرجى الانتظار والمحاولة مجدداً.',
+    )
 
 
 @app.errorhandler(500)
-def _handle_500(err):
-    if request.path.startswith('/api/'):
-        return jsonify({'error': 'Internal server error'}), 500
-    return err
+def _handle_500(_err):
+    return _render_error(
+        500,
+        'Internal server error',
+        'خطأ داخلي في الخادم',
+        'حدث خطأ غير متوقع أثناء معالجة الطلب. يرجى المحاولة لاحقاً.',
+    )
 
 # Re-export symbols for backward compatibility (e.g. seed_db.py, Dockerfile, tests)
 __all__ = [
@@ -411,10 +443,14 @@ def _validate_qiraa_key(qiraa_key: str):
     return None
 
 
-def _validate_ayah_id(surah_id: int, ayah_id: int):
+def _validate_ayah_id(surah_id: int, ayah_id: int, qiraa_key: str | None = None):
     if surah_id < 1 or surah_id > 114 or ayah_id < 1:
         return jsonify({'available': False, 'error': 'Invalid surah/ayah'}), 400
-    max_ayah = get_surah_ayah_count(surah_id)
+    max_ayah = (
+        get_qiraa_surah_ayah_count(surah_id, qiraa_key)
+        if qiraa_key
+        else get_surah_ayah_count(surah_id)
+    ) or get_surah_ayah_count(surah_id)
     if max_ayah and ayah_id > max_ayah:
         return jsonify({'available': False, 'error': 'Invalid surah/ayah'}), 400
     return None
@@ -461,8 +497,18 @@ def _load_surahs_list() -> list[dict]:
 @app.route('/healthz')
 @limiter.exempt
 def healthz():
-    """Lightweight liveness probe for container orchestrators."""
-    return jsonify({'status': 'ok'})
+    """Lightweight liveness/readiness probe verifying SQLite DB readability."""
+    conn = None
+    try:
+        conn = get_db_connection()
+        conn.execute('SELECT 1').fetchone()
+        return jsonify({'status': 'ok', 'db': 'ok'}), 200
+    except (sqlite3.Error, OSError) as exc:
+        logger.warning('Health check failed: %s', exc)
+        return jsonify({'status': 'error', 'db': 'unavailable'}), 503
+    finally:
+        if conn is not None:
+            conn.close()
 
 
 # ── qiraat API ─────────────────────────────────────────────────────────────────
@@ -499,10 +545,11 @@ def get_surah(surah_id):
     q_param = (request.args.get('qiraat') or '').strip()
     compact = (request.args.get('compact') or '').strip().lower() in ('1', 'true', 'yes')
     if q_param:
-        requested_keys = list(dict.fromkeys(
-            k for k in (x.strip().lower() for x in q_param.split(','))
-            if k in QIRAAT_BY_KEY
-        ))
+        raw_keys = [x.strip().lower() for x in q_param.split(',') if x.strip()]
+        unknown = list(dict.fromkeys(k for k in raw_keys if k not in QIRAAT_BY_KEY))
+        if unknown:
+            return jsonify({'error': f"Unknown qiraat keys: {', '.join(unknown)}"}), 400
+        requested_keys = list(dict.fromkeys(raw_keys))
         if not requested_keys:
             return jsonify({'error': 'No valid qiraat keys requested'}), 400
     else:
@@ -737,6 +784,9 @@ def translations_catalog():
     return jsonify({'available': True, 'items': unified_translations_catalog()})
 
 
+_VALID_TRANSLATION_KEY_RE = re.compile(r'^[a-zA-Z0-9._:-]{1,120}$')
+
+
 @app.route('/api/translations/surah/<int:surah_id>')
 @limiter.limit('60 per minute')
 def translations_surah(surah_id):
@@ -755,6 +805,9 @@ def translations_surah(surah_id):
         req_keys = ['hafs_ar_text']
     if len(req_keys) > MAX_TRANSLATIONS_PER_REQUEST:
         return jsonify({'error': f'Maximum {MAX_TRANSLATIONS_PER_REQUEST} translations per request'}), 400
+    for k in req_keys:
+        if not _VALID_TRANSLATION_KEY_RE.match(k):
+            return jsonify({'available': False, 'error': 'Invalid translation key'}), 400
 
     result, max_ayah = fetch_translations_for_surah(surah_id, req_keys)
     return jsonify({'available': True, 'meta': {'surah': surah_id, 'max_ayah': max_ayah}, 'data': result})
@@ -905,7 +958,10 @@ def surah_audio_map():
       - mode='surah'       -> surah_url
     """
     qiraa_key = (request.args.get('qiraa') or '').strip().lower()
-    reciter_id = (request.args.get('reciter') or '').strip() or None
+    raw_reciter = request.args.get('reciter')
+    if raw_reciter is not None and any(ch in raw_reciter for ch in ('\r', '\n', '\x00')):
+        return jsonify({'available': False, 'error': 'Invalid reciter'}), 400
+    reciter_id = (raw_reciter or '').strip() or None
     try:
         surah_id = int(request.args.get('surah'))
     except (TypeError, ValueError):
@@ -932,7 +988,7 @@ def ayah_audio():
     except (TypeError, ValueError):
         return jsonify({'available': False, 'error': 'Invalid surah/ayah'}), 400
 
-    if err := _validate_ayah_id(surah_id, ayah_id):
+    if err := _validate_ayah_id(surah_id, ayah_id, qiraa_key=qiraa_key):
         return err
     if err := _validate_qiraa_key(qiraa_key):
         return err
@@ -1090,7 +1146,7 @@ def qf_ayah_url():
         ayah_id = int(request.args.get('ayah'))
     except (TypeError, ValueError):
         return jsonify({'available': False, 'error': 'Invalid surah/ayah'}), 400
-    if err := _validate_ayah_id(surah_id, ayah_id):
+    if err := _validate_ayah_id(surah_id, ayah_id, qiraa_key=qiraa):
         return err
     if err := _validate_qiraa_key(qiraa):
         return err

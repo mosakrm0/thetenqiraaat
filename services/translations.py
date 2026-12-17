@@ -9,6 +9,7 @@ from config import (
     ALQURAN_TRANSLATIONS_URL,
     FAWAZ_EDITIONS_URL,
     KFGQPC_FONT_FAMILIES,
+    MAX_TRANSLATIONS_PER_REQUEST,
     REQUEST_TIMEOUT,
     TRANSLATIONS_CACHE_TTL_SEC,
 )
@@ -46,11 +47,21 @@ def normalize_lang_code(value: str) -> str:
         'farsi': 'fa', 'azerbaijani': 'az', 'bosnian': 'bs', 'french': 'fr',
         'german': 'de', 'spanish': 'es', 'russian': 'ru', 'turkish': 'tr',
         'indonesian': 'id', 'malay': 'ms', 'bengali': 'bn', 'hindi': 'hi',
-        'pashto': 'ps', 'divehi': 'dv', 'czech': 'cs', 'dutch': 'nl',
+        'pashto': 'ps', 'divehi': 'dv', 'dhivehi': 'dv', 'czech': 'cs', 'dutch': 'nl',
         'italian': 'it', 'portuguese': 'pt', 'swedish': 'sv', 'norwegian': 'no',
         'danish': 'da', 'finnish': 'fi', 'polish': 'pl', 'romanian': 'ro',
         'albanian': 'sq', 'kurdish': 'ku', 'tajik': 'tg', 'tamil': 'ta',
         'telugu': 'te', 'malayalam': 'ml', 'hausa': 'ha', 'swahili': 'sw',
+        'chinese': 'zh', 'japanese': 'ja', 'korean': 'ko', 'uzbek': 'uz',
+        'thai': 'th', 'vietnamese': 'vi', 'somali': 'so', 'amharic': 'am',
+        'kazakh': 'kk', 'tatar': 'tt', 'kyrgyz': 'ky', 'sindhi': 'sd',
+        'kannada': 'kn', 'gujarati': 'gu', 'marathi': 'mr', 'punjabi': 'pa',
+        'sinhala': 'si', 'nepali': 'ne', 'burmese': 'my', 'khmer': 'km',
+        'tagalog': 'tl', 'filipino': 'tl', 'hebrew': 'he', 'greek': 'el',
+        'slovak': 'sk', 'hungarian': 'hu', 'bulgarian': 'bg', 'ukrainian': 'uk',
+        'croatian': 'hr', 'serbian': 'sr', 'catalan': 'ca', 'yoruba': 'yo',
+        'oromo': 'om', 'assamese': 'as', 'uighur': 'ug', 'uyghur': 'ug',
+        'amazigh': 'zgh', 'chechen': 'ce',
     }
     if v in aliases:
         return aliases[v]
@@ -379,24 +390,46 @@ def unified_translations_catalog() -> list[dict]:
         return out
 
     had_error = False
+    fut_timeout = REQUEST_TIMEOUT * 2 + 5
     with concurrent.futures.ThreadPoolExecutor(max_workers=3) as executor:
         fut_ea = executor.submit(_load_everyayah)
         fut_aq = executor.submit(alquran_translation_editions)
         fut_fw = executor.submit(fawaz_translation_editions)
 
         try:
-            everyayah_by_lang = fut_ea.result()
-        except (concurrent.futures.CancelledError, requests.RequestException, RuntimeError, TypeError, ValueError) as exc:
+            everyayah_by_lang = fut_ea.result(timeout=fut_timeout)
+        except (
+            concurrent.futures.CancelledError,
+            concurrent.futures.TimeoutError,
+            requests.RequestException,
+            RuntimeError,
+            TypeError,
+            ValueError,
+        ) as exc:
             had_error = True
             logger.warning('everyayah translation catalog failed: %s', exc)
         try:
-            all_editions.extend(fut_aq.result())
-        except (concurrent.futures.CancelledError, requests.RequestException, RuntimeError, TypeError, ValueError) as exc:
+            all_editions.extend(fut_aq.result(timeout=fut_timeout))
+        except (
+            concurrent.futures.CancelledError,
+            concurrent.futures.TimeoutError,
+            requests.RequestException,
+            RuntimeError,
+            TypeError,
+            ValueError,
+        ) as exc:
             had_error = True
             logger.warning('alquran translation catalog failed: %s', exc)
         try:
-            all_editions.extend(fut_fw.result())
-        except (concurrent.futures.CancelledError, requests.RequestException, RuntimeError, TypeError, ValueError) as exc:
+            all_editions.extend(fut_fw.result(timeout=fut_timeout))
+        except (
+            concurrent.futures.CancelledError,
+            concurrent.futures.TimeoutError,
+            requests.RequestException,
+            RuntimeError,
+            TypeError,
+            ValueError,
+        ) as exc:
             had_error = True
             logger.warning('fawaz translation catalog failed: %s', exc)
 
@@ -415,18 +448,26 @@ def unified_translations_catalog() -> list[dict]:
         return re.sub(r'[^a-z0-9\u0600-\u06FF]+', '', str(val or '').lower())
 
     seen_keys = {'hafs_ar_text'}
-    seen_authors: set[tuple[str, str]] = set()
+    seen_source_editions: set[tuple[str, str]] = set()
+    seen_alquran_sig: set[tuple[str, str]] = set()
     for row in all_editions:
         key = row.get('key')
+        source = str(row.get('source') or '')
+        edition_id = str(row.get('edition') or '')
         if not key or key in seen_keys:
+            continue
+        if source and edition_id and (source, edition_id) in seen_source_editions:
             continue
         lang = normalize_lang_code(row.get('language') or '')
         author_sig = _norm_author(row.get('name') or row.get('englishName') or key)
-        if lang and author_sig and (lang, author_sig) in seen_authors:
+        if source == 'alquran':
+            if lang and author_sig:
+                seen_alquran_sig.add((lang, author_sig))
+        elif lang and author_sig and (lang, author_sig) in seen_alquran_sig:
             continue
         seen_keys.add(key)
-        if lang and author_sig:
-            seen_authors.add((lang, author_sig))
+        if source and edition_id:
+            seen_source_editions.add((source, edition_id))
         track = everyayah_by_lang.get(lang)
         catalog.append({
             **row,
@@ -452,6 +493,7 @@ def unified_translations_catalog() -> list[dict]:
 
 
 def fetch_translations_for_surah(surah_id: int, req_keys: list[str]) -> tuple[dict, int]:
+    keys = list(dict.fromkeys(req_keys))[:MAX_TRANSLATIONS_PER_REQUEST]
     catalog = {item['key']: item for item in unified_translations_catalog()}
     result: dict[str, dict] = {}
     max_ayah = 0
@@ -534,12 +576,21 @@ def fetch_translations_for_surah(surah_id: int, req_keys: list[str]) -> tuple[di
             'error':          None,
         }, local_max
 
+    fut_timeout = REQUEST_TIMEOUT * 2 + 5
     with concurrent.futures.ThreadPoolExecutor(max_workers=6) as executor:
-        future_map = [(k, executor.submit(_fetch_one, k)) for k in req_keys]
+        future_map = [(k, executor.submit(_fetch_one, k)) for k in keys]
         for k, fut in future_map:
             try:
-                res_k, entry, l_max = fut.result()
-            except (concurrent.futures.CancelledError, requests.RequestException, sqlite3.Error, RuntimeError, TypeError, ValueError) as exc:
+                res_k, entry, l_max = fut.result(timeout=fut_timeout)
+            except (
+                concurrent.futures.CancelledError,
+                concurrent.futures.TimeoutError,
+                requests.RequestException,
+                sqlite3.Error,
+                RuntimeError,
+                TypeError,
+                ValueError,
+            ) as exc:
                 logger.warning('Translation fetch failed for %s (surah %s): %s', k, surah_id, exc)
                 res_k = k
                 meta = catalog.get(k) or {}

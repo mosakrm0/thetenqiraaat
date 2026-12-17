@@ -6,8 +6,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-ENV PORT=7860 \
-    DB_PATH=/app/db/quran.db
+ENV PORT=7860
+ENV DB_PATH=/app/db/quran.db
 
 COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt

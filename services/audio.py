@@ -151,7 +151,7 @@ def qf_request_token(session):
     access_token = payload.get('access_token')
     if not access_token:
         raise ValueError('QF token response missing access_token')
-    return access_token, time.time() + max(60, int(payload.get('expires_in', 3600)))
+    return access_token, time.time() + max(60, int(payload.get('expires_in') or 3600))
 
 
 def qf_get_token(session, force_refresh: bool = False, failed_token: str | None = None):
@@ -418,10 +418,10 @@ def quranpedia_get_recitations_flat() -> list[dict]:
     return flat
 
 
-def quranpedia_reciters_for_qiraa(qiraa_key: str, surah_id: int) -> list[dict]:
+def quranpedia_reciters_for_qiraa(qiraa_key: str, surah_id: int, include_defaults: bool = True) -> list[dict]:
     """
     Return per-ayah MP3 reciters from Quranpedia for `qiraa_key`.
-    Falls back to static verified Quranpedia defaults if API is unreachable.
+    Falls back to static verified Quranpedia defaults when `include_defaults=True` and API is unreachable.
     """
     meta = QIRAAT_BY_KEY.get(qiraa_key)
     if not meta:
@@ -456,8 +456,8 @@ def quranpedia_reciters_for_qiraa(qiraa_key: str, surah_id: int) -> list[dict]:
                 'mode_hint':  'ayah',
             })
 
-    # Always include static verified fallback if API didn't return anything
-    if not results:
+    # Include static verified fallback if API didn't return anything
+    if include_defaults and not results:
         for rec_id, name, server in meta.get('quranpediaDefaultReciters') or []:
             full_id = f'quranpedia:{rec_id}'
             if full_id in seen_ids:
@@ -473,6 +473,25 @@ def quranpedia_reciters_for_qiraa(qiraa_key: str, surah_id: int) -> list[dict]:
             })
 
     return results
+
+
+def _resolve_quranpedia_static_default(qiraa_key: str, surah_id: int) -> dict | None:
+    meta = QIRAAT_BY_KEY.get(qiraa_key)
+    if not meta:
+        return None
+    for rec_id, name, server in meta.get('quranpediaDefaultReciters') or []:
+        norm_server = _normalize_server_url(server)
+        if not norm_server:
+            continue
+        return {
+            'available':    True,
+            'mode':         'ayah',
+            'source':       'quranpedia',
+            'reciter_id':   f'quranpedia:{int(rec_id)}',
+            'reciter_name': name,
+            'ayah_map':     _build_quranpedia_ayah_map(norm_server, surah_id, qiraa_key),
+        }
+    return None
 
 
 def _build_quranpedia_ayah_map(server: str, surah_id: int, qiraa_key: str | None = None) -> dict[int, str]:
@@ -550,7 +569,7 @@ def everyayah_reciters_for_qiraa(qiraa_key: str) -> list[dict]:
         if qiraa_key != 'hafs' and not any(h in low_sub or h in low_name for h in hints):
             continue
         if qiraa_key == 'hafs':
-            if any(x in low_sub for x in ('warsh/', 'qaloon', 'douri', 'susi', 'shouba')):
+            if any(x in low_sub for x in ('warsh', 'qaloon', 'douri', 'susi', 'shouba')):
                 continue
             if not any(h in low_sub or h in low_name for h in hints):
                 continue
@@ -763,9 +782,13 @@ def mp3quran_get_ayat_timing(moshaf_id: int, surah_id: int) -> dict[int, dict[st
                 end_t = row.get('end_time')
                 if (
                     isinstance(ayah, int)
+                    and not isinstance(ayah, bool)
                     and ayah >= 1
                     and isinstance(start_t, (int, float))
+                    and not isinstance(start_t, bool)
                     and isinstance(end_t, (int, float))
+                    and not isinstance(end_t, bool)
+                    and start_t >= 0
                     and end_t > start_t
                 ):
                     timings[ayah] = {'start_ms': int(start_t), 'end_ms': int(end_t)}
@@ -852,7 +875,8 @@ def qdc_get_chapter_audio_with_timings(reciter_id: int, surah_id: int) -> tuple[
         audio_file = payload.get('audio_file') if isinstance(payload, dict) else None
         if not isinstance(audio_file, dict):
             return None, {}
-        surah_url = audio_file.get('audio_url')
+        raw_url = audio_file.get('audio_url')
+        surah_url = _resolve_audio_url(str(raw_url).strip()) if isinstance(raw_url, str) and raw_url.strip() else None
         timings: dict[int, dict[str, int]] = {}
         for ts in audio_file.get('timestamps') or []:
             if not isinstance(ts, dict):
@@ -860,9 +884,18 @@ def qdc_get_chapter_audio_with_timings(reciter_id: int, surah_id: int) -> tuple[
             ayah_num = qf_parse_ayah_number(ts.get('verse_key'))
             t_from = ts.get('timestamp_from')
             t_to = ts.get('timestamp_to')
-            if ayah_num and isinstance(t_from, (int, float)) and isinstance(t_to, (int, float)) and t_to > t_from:
+            if (
+                ayah_num
+                and isinstance(t_from, (int, float))
+                and not isinstance(t_from, bool)
+                and isinstance(t_to, (int, float))
+                and not isinstance(t_to, bool)
+                and t_from >= 0
+                and t_to > t_from
+            ):
                 timings[ayah_num] = {'start_ms': int(t_from), 'end_ms': int(t_to)}
-        cache.set(cache_key, {'surah_url': surah_url, 'timings': timings}, expire=QF_PUBLIC_AUDIO_TTL_SEC)
+        ttl = QF_PUBLIC_AUDIO_TTL_SEC if surah_url else 120
+        cache.set(cache_key, {'surah_url': surah_url, 'timings': timings}, expire=ttl)
         return surah_url, timings
     except (requests.RequestException, RuntimeError, TypeError, ValueError) as exc:
         logger.debug('QDC chapter audio fetch failed (reciter=%s surah=%s): %s', reciter_id, surah_id, exc)
@@ -883,8 +916,15 @@ def list_reciters_for_qiraa(qiraa_key: str, surah_id: int) -> list[dict]:
 
         def _safe_future(fut, label):
             try:
-                return fut.result()
-            except (concurrent.futures.CancelledError, requests.RequestException, RuntimeError, TypeError, ValueError) as exc:
+                return fut.result(timeout=REQUEST_TIMEOUT * 2 + 5)
+            except (
+                concurrent.futures.CancelledError,
+                concurrent.futures.TimeoutError,
+                requests.RequestException,
+                RuntimeError,
+                TypeError,
+                ValueError,
+            ) as exc:
                 logger.warning('Reciter provider %s failed for %s: %s', label, qiraa_key, exc)
                 return []
 
@@ -1090,16 +1130,16 @@ def _resolve_everyayah_default(qiraa_key: str, surah_id: int) -> dict | None:
 
 
 def _resolve_default_surah_audio(qiraa_key: str, surah_id: int) -> dict:
-
     meta = QIRAAT_BY_KEY[qiraa_key]
 
-    # Tier 1a: For Hafs, prefer EveryAyah Alafasy first; for all other 19 riwayat, prefer Quranpedia per-ayah
+    # 1) Tier 1a: Hafs EveryAyah (prefer Alafasy first)
     if qiraa_key == 'hafs':
-        ea_res = _resolve_everyayah_default(qiraa_key, surah_id)
+        ea_res = _resolve_everyayah_default('hafs', surah_id)
         if ea_res:
             return ea_res
 
-    qp_reciters = quranpedia_reciters_for_qiraa(qiraa_key, surah_id)
+    # 2) Tier 1a: Live Quranpedia per-ayah (without falling back to static defaults yet)
+    qp_reciters = quranpedia_reciters_for_qiraa(qiraa_key, surah_id, include_defaults=False)
     if qp_reciters:
         qp = qp_reciters[0]
         return {
@@ -1111,11 +1151,13 @@ def _resolve_default_surah_audio(qiraa_key: str, surah_id: int) -> dict:
             'ayah_map':     _build_quranpedia_ayah_map(qp['server'], surah_id, qiraa_key),
         }
 
-    ea_res = _resolve_everyayah_default(qiraa_key, surah_id)
-    if ea_res:
-        return ea_res
+    # 3) Tier 1a: Non-Hafs EveryAyah
+    if qiraa_key != 'hafs':
+        ea_res = _resolve_everyayah_default(qiraa_key, surah_id)
+        if ea_res:
+            return ea_res
 
-    # Tier 1b: QF public CDN per-ayah
+    # 4) Tier 1b: QF public CDN per-ayah
     if meta.get('qfPublicId'):
         try:
             ayah_map = qf_public_get_chapter_audio_map(surah_id, meta['qfPublicId'])
@@ -1131,17 +1173,25 @@ def _resolve_default_surah_audio(qiraa_key: str, surah_id: int) -> dict:
         except (requests.RequestException, RuntimeError, TypeError, ValueError) as exc:
             logger.warning('QF public surah-map error %s %s: %s', qiraa_key, surah_id, exc)
 
-    # Tier 2: MP3Quran v3 surah + ayat_timing
+    # 5) Tier 2: MP3Quran v3 surah + ayat_timing
     mp3_reciters = mp3quran_get_reciters_for_qiraa(qiraa_key, surah_id)
     if mp3_reciters:
         top_candidates = mp3_reciters[:5]
+        fut_timeout = REQUEST_TIMEOUT * 2 + 5
         with concurrent.futures.ThreadPoolExecutor(max_workers=5) as ex:
             futures = {ex.submit(mp3quran_get_ayat_timing, c['moshaf_id'], surah_id): c for c in top_candidates}
             for cand in top_candidates:
                 fut = next(f for f, c in futures.items() if c is cand)
                 try:
-                    timings = fut.result()
-                except (concurrent.futures.CancelledError, requests.RequestException, RuntimeError, TypeError, ValueError):
+                    timings = fut.result(timeout=fut_timeout)
+                except (
+                    concurrent.futures.CancelledError,
+                    concurrent.futures.TimeoutError,
+                    requests.RequestException,
+                    RuntimeError,
+                    TypeError,
+                    ValueError,
+                ):
                     timings = {}
                 if timings:
                     return {
@@ -1154,7 +1204,7 @@ def _resolve_default_surah_audio(qiraa_key: str, surah_id: int) -> dict:
                         'timings':      timings,
                     }
 
-    # Tier 3: Quran.com / QDC chapter audio + verse timestamps
+    # 6) Tier 3: Quran.com / QDC chapter audio + verse timestamps
     for qdc in qdc_get_chapter_reciters_for_qiraa(qiraa_key)[:3]:
         surah_url, timings = qdc_get_chapter_audio_with_timings(qdc['reciter_id'], surah_id)
         if surah_url and timings:
@@ -1168,7 +1218,7 @@ def _resolve_default_surah_audio(qiraa_key: str, surah_id: int) -> dict:
                 'timings':      timings,
             }
 
-    # Tier 4: MP3Quran full-surah fallback
+    # 7) Tier 4: MP3Quran full-surah fallback
     if mp3_reciters:
         cand = mp3_reciters[0]
         return {
@@ -1179,5 +1229,10 @@ def _resolve_default_surah_audio(qiraa_key: str, surah_id: int) -> dict:
             'reciter_name': cand['name'],
             'surah_url':    cand['surah_url'],
         }
+
+    # 8) Tier 5: Static Quranpedia verified defaults (preserves offline ayah-by-ayah audio)
+    static_qp = _resolve_quranpedia_static_default(qiraa_key, surah_id)
+    if static_qp:
+        return static_qp
 
     return {'available': False, 'reason': 'not_found', 'error': 'Audio not found'}

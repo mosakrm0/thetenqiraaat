@@ -1,4 +1,5 @@
 import concurrent.futures
+import hashlib
 import json
 import logging
 import re
@@ -79,7 +80,17 @@ def _kfgqpc_to_int(value) -> int | None:
     return None
 
 
-_kfgqpc_fetch_lock = threading.Lock()
+_kfgqpc_locks_guard = threading.Lock()
+_kfgqpc_locks: dict[str, threading.Lock] = {}
+
+
+def _get_kfgqpc_lock(text_id: str) -> threading.Lock:
+    with _kfgqpc_locks_guard:
+        lock = _kfgqpc_locks.get(text_id)
+        if lock is None:
+            lock = threading.Lock()
+            _kfgqpc_locks[text_id] = lock
+        return lock
 
 
 def _kfgqpc_get_rows(session: requests.Session, text_id: str) -> tuple[list | None, str | None]:
@@ -93,7 +104,7 @@ def _kfgqpc_get_rows(session: requests.Session, text_id: str) -> tuple[list | No
     if isinstance(cached, list):
         return cached, None
 
-    with _kfgqpc_fetch_lock:
+    with _get_kfgqpc_lock(text_id):
         cached = cache.get(cache_key)
         if isinstance(cached, list):
             return cached, None
@@ -172,9 +183,10 @@ def fetch_external_and_store(surah_id: int, conn: sqlite3.Connection, qiraa_keys
                 continue
             tasks.append((q, executor.submit(fetch_qiraa_ayahs, surah_id, q)))
 
+        fut_timeout = REQUEST_TIMEOUT * 2 + 5
         for q, future in tasks:
             try:
-                ayah_map, err = future.result()
+                ayah_map, err = future.result(timeout=fut_timeout)
                 if err:
                     status_map[q['key']] = {'fetch_status': 'error', 'error': err}
                     logger.warning('Fetch failed for %s (surah %s): %s', q['key'], surah_id, err)
@@ -193,12 +205,18 @@ def fetch_external_and_store(surah_id: int, conn: sqlite3.Connection, qiraa_keys
                 }
             except (
                 concurrent.futures.CancelledError,
+                concurrent.futures.TimeoutError,
                 requests.RequestException,
                 sqlite3.Error,
                 RuntimeError,
                 TypeError,
                 ValueError,
             ) as exc:
+                if isinstance(exc, sqlite3.Error):
+                    try:
+                        conn.rollback()
+                    except sqlite3.Error:
+                        pass
                 status_map[q['key']] = {'fetch_status': 'error', 'error': str(exc)}
                 logger.warning('Fetch exception for %s (surah %s): %s', q['key'], surah_id, exc)
 
@@ -296,10 +314,13 @@ def get_surah_variants_with_meta(
                         _norm_ar_search(it.get('variant_text') or ''),
                     )
                 else:
+                    norm_note = _norm_ar_search(it.get('note') or '')
+                    note_digest = hashlib.sha1(norm_note.encode('utf-8')).hexdigest()
                     sig = (
                         'local',
                         _norm_ar_search(it.get('hafs_word') or ''),
-                        _norm_ar_search(it.get('note') or '')[:40],
+                        _norm_ar_search(it.get('variant_text') or ''),
+                        note_digest,
                     )
                 if sig in seen_sig:
                     continue
@@ -311,15 +332,6 @@ def get_surah_variants_with_meta(
             merged[qk] = merged_ayahs
 
     return merged, qf_meta
-
-
-def get_surah_variants(conn: sqlite3.Connection, surah_id: int, qiraa_keys: list[str] | None = None) -> dict[str, dict[int, list[dict]]]:
-    """
-    Return {qiraa_key: {ayah_num: [{hafs_word, variant_text, note, rule_type, source, ...}]}}
-    from SQLite qiraat_variants plus live Quran Foundation Qira'at v4 enrichment if enabled.
-    """
-    variants_map, _ = get_surah_variants_with_meta(conn, surah_id, qiraa_keys=qiraa_keys, include_qf=True)
-    return variants_map
 
 
 def get_surah_count_notes(conn: sqlite3.Connection, surah_id: int, qiraa_keys: list[str] | None = None) -> dict[str, dict[int, list[dict]]]:
@@ -501,8 +513,14 @@ def _match_riwayat_in_note(note_text: str) -> list[str]:
     if (_has_ar_token(norm, 'الدوري') or _has_ar_token(norm, 'دوري')) and 'douri' not in matched and 'douri_kisai' not in matched:
         matched.update(['douri', 'douri_kisai'])
 
+    if any(p in norm for p in ('خلف وخلاد', 'خلف و خلاد', 'خلاد وخلف', 'خلاد و خلف')):
+        matched.update(['khalaf_hamzah', 'khallad'])
+
     # Remove specific "rawi of imam" and "disagreement (بخلف)" phrases before matching whole-Imam patterns
     group_norm = norm
+    if 'حمزه' in norm:
+        for phrase in ('من طريق خلف', 'طريق خلف'):
+            group_norm = group_norm.replace(phrase, ' ')
     for phrase in (
         'الدوري عن ابي عمرو', 'دوري ابي عمرو',
         'الدوري عن الكسائي', 'دوري الكسائي',

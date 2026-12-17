@@ -210,10 +210,15 @@ function createCache(prefix) {
   return { read, write };
 }
 
-async function fetchJsonWithRetry(url, { retries = 2, timeoutMs = 15000, backoffMs = 400 } = {}) {
+async function fetchJsonWithRetry(url, { retries = 2, timeoutMs = 15000, backoffMs = 400, signal = null } = {}) {
+  if (signal?.aborted) {
+    throw signal.reason instanceof Error ? signal.reason : new DOMException('Aborted', 'AbortError');
+  }
   let lastErr;
   for (let attempt = 0; attempt <= retries; attempt++) {
     const ctrl = new AbortController();
+    const onCallerAbort = () => ctrl.abort(signal.reason);
+    if (signal) signal.addEventListener('abort', onCallerAbort, { once: true });
     const timer = setTimeout(() => ctrl.abort(), timeoutMs);
     try {
       const resp = await fetch(url, { signal: ctrl.signal });
@@ -227,25 +232,36 @@ async function fetchJsonWithRetry(url, { retries = 2, timeoutMs = 15000, backoff
       return await resp.json();
     } catch (err) {
       lastErr = err;
+      if (signal?.aborted) {
+        err.nonRetryable = true;
+        throw err;
+      }
       if (err?.nonRetryable) throw err;
-      if (attempt < retries) await sleep(backoffMs * (attempt + 1));
+      if (attempt < retries) {
+        await sleep(backoffMs * (attempt + 1));
+        if (signal?.aborted) {
+          throw signal.reason instanceof Error ? signal.reason : new DOMException('Aborted', 'AbortError');
+        }
+      }
     } finally {
       clearTimeout(timer);
+      if (signal) signal.removeEventListener('abort', onCallerAbort);
     }
   }
   throw lastErr;
 }
 
-async function getCachedJson(cache, { key, url, ttlMs, retries = 2, shouldCache = null }) {
+async function getCachedJson(cache, { key, url, ttlMs, retries = 2, shouldCache = null, signal = null }) {
   const cached = cache.read(key, { allowStale: true });
   if (cached?.fresh) return cached.value;
   try {
-    const data = await fetchJsonWithRetry(url, { retries });
+    const data = await fetchJsonWithRetry(url, { retries, signal });
     if (typeof shouldCache !== 'function' || shouldCache(data)) {
       cache.write(key, data, ttlMs);
     }
     return data;
   } catch (err) {
+    if (signal?.aborted) throw err;
     if (cached?.value) {
       toast('تم العرض من النسخة المحفوظة بسبب مشكلة اتصال');
       return cached.value;
@@ -260,7 +276,13 @@ function normalizeAudioUrl(url) {
   if (!trimmed || trimmed === 'null' || trimmed === 'undefined') return null;
   try {
     const parsed = new URL(trimmed, window.location.href);
-    if (!['http:', 'https:', 'blob:', 'data:'].includes(parsed.protocol)) return null;
+    const isSameHttpOrigin =
+      parsed.protocol === 'http:' &&
+      window.location.protocol === 'http:' &&
+      parsed.origin === window.location.origin;
+    if (!['https:', 'blob:', 'data:'].includes(parsed.protocol) && !isSameHttpOrigin) {
+      return null;
+    }
     return parsed.href;
   } catch {
     return null;
@@ -284,8 +306,11 @@ function isMobileDrawer() {
 function syncSidebarUi() {
   const sb = document.getElementById('sidebar');
   if (!sb) return;
-  const isOpen = !sb.classList.contains('collapsed');
+  const collapsed = sb.classList.contains('collapsed');
+  const isOpen = !collapsed;
   const drawerActive = isOpen && isMobileDrawer();
+  sb.inert = collapsed;
+  sb.setAttribute('aria-hidden', collapsed ? 'true' : 'false');
   const backdrop = document.getElementById('sb-backdrop');
   if (backdrop) {
     backdrop.classList.toggle('open', drawerActive);
@@ -299,10 +324,21 @@ function syncSidebarUi() {
 function toggleSidebar(forceCollapse) {
   const sb = document.getElementById('sidebar');
   if (!sb) return;
+  const wasCollapsed = sb.classList.contains('collapsed');
   if (forceCollapse === true) sb.classList.add('collapsed');
   else if (forceCollapse === false) sb.classList.remove('collapsed');
   else sb.classList.toggle('collapsed');
+  const nowCollapsed = sb.classList.contains('collapsed');
   syncSidebarUi();
+
+  if (wasCollapsed && !nowCollapsed && isMobileDrawer()) {
+    const focusTarget = sb.querySelector('#sb-q') || sb.querySelector('.sb-close-btn');
+    focusTarget?.focus();
+  } else if (!wasCollapsed && nowCollapsed) {
+    if (sb.contains(document.activeElement) || isMobileDrawer()) {
+      document.getElementById('toggle-sb')?.focus();
+    }
+  }
 }
 
 function closeSidebarOnMobile() {
@@ -360,7 +396,13 @@ function initResponsiveShell() {
   window.addEventListener('resize', () => {
     const nowMobile = isMobileDrawer();
     if (!wasMobile && nowMobile) {
-      toggleSidebar(true);
+      const sbEl = document.getElementById('sidebar');
+      if (sbEl) {
+        const hadFocus = sbEl.contains(document.activeElement);
+        sbEl.classList.add('collapsed');
+        syncSidebarUi();
+        if (hadFocus) document.getElementById('toggle-sb')?.focus();
+      }
     } else {
       syncSidebarUi();
     }

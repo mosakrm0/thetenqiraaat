@@ -53,7 +53,7 @@
             <option value="">جميع اللغات</option>
           </select>
           <input type="text" id="tr-search" class="tr-search-input" placeholder="ابحث بالعربية أو الإنجليزية عن لغة أو مترجم..." aria-label="ابحث عن لغة أو مترجم">
-          <button type="button" class="v-btn" id="tr-clear-search" title="مسح البحث" style="display:none">مسح</button>
+          <button type="button" class="v-btn is-hidden" id="tr-clear-search" title="مسح البحث">مسح</button>
           <label class="opt-toggle">
             <input type="checkbox" id="tr-audio-only">
             <span>مع صوت فقط</span>
@@ -82,15 +82,15 @@
 
       <div class="tr-selected-bar" id="tr-selected-bar" aria-label="الترجمات المختارة"></div>
 
-      <div class="tr-picker-panel v-window" id="tr-picker-panel" style="display:none">
+      <div class="tr-picker-panel v-window is-hidden" id="tr-picker-panel">
         <div class="v-titlebar">
           <span id="tr-picker-title">قائمة الترجمات المتاحة</span>
           <button type="button" class="v-btn" id="tr-picker-close">إغلاق</button>
         </div>
         <div class="tr-listbox" id="tr-chips" role="listbox" aria-multiselectable="true" aria-label="قائمة الترجمات">
-          <div class="tr-more-hint" style="padding:12px">جاري تحميل قائمة الترجمات...</div>
+          <div class="tr-more-hint tr-more-hint-padded">جاري تحميل قائمة الترجمات...</div>
         </div>
-        <div id="tr-picker-more" class="tr-more-hint" style="display:none;padding:6px 12px"></div>
+        <div id="tr-picker-more" class="tr-more-hint tr-picker-more is-hidden"></div>
       </div>
     </section>
 

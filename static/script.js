@@ -8,7 +8,6 @@
   normalizeArabicSearch,
   initTheme,
   toast,
-  copyText,
   fmtTime,
   createCache,
   fetchJsonWithRetry,
@@ -38,13 +37,17 @@ let activeTab            = 'mushaf';
 let selected             = new Set(['hafs', 'warsh']);
 let selectedReciters     = {};
 let audios               = {};
+let timedSurahAudios     = {};
 let resolvedAudioSources = {};
 let loadTicket           = 0;
 let reciterTickets       = {};
+const reciterAbortControllers = {};
+let contentAbortController    = null;
+let audioAbortController      = null;
+const inspectorTriggers       = new WeakMap();
 let highlightDiffs       = true;
 let autoPlayEnabled      = false;
 let playbackSpeed        = 1;
-let qfQiraatMeta         = { enabled: false, status: 'disabled' };
 
 function bindStaticControls() {
   document.getElementById('toggle-sb')?.addEventListener('click', () => toggleSB());
@@ -202,6 +205,7 @@ function buildGroups() {
 function renderEmptySelection() {
   const content = document.getElementById('content');
   if (!content) return;
+  abortPendingFetches();
   stopAll();
   content.innerHTML = `${workspaceHeaderMarkup()}<div class="empty-state v-window">
     <div class="v-titlebar"><span>تنبيه</span><span class="mono">READY</span></div>
@@ -344,10 +348,25 @@ function setAutoPlay(enabled) {
   autoPlayEnabled = Boolean(enabled);
 }
 
+function abortPendingFetches() {
+  if (contentAbortController) {
+    contentAbortController.abort();
+    contentAbortController = null;
+  }
+  if (audioAbortController) {
+    audioAbortController.abort();
+    audioAbortController = null;
+  }
+  Object.keys(reciterAbortControllers).forEach(k => {
+    reciterAbortControllers[k]?.abort();
+    delete reciterAbortControllers[k];
+  });
+}
+
 function setPlaybackSpeed(val) {
   const num = Number(val);
   playbackSpeed = Number.isFinite(num) && num > 0 ? num : 1;
-  Object.values(audios).forEach(a => {
+  new Set([...Object.values(audios), ...Object.values(timedSurahAudios)]).forEach(a => {
     try { a.playbackRate = playbackSpeed; } catch {}
   });
 }
@@ -519,14 +538,14 @@ function setPlaybackSpeed(val) {
   }
 
 // ── audio source resolution (backend 4-tier) ──────────────────────────────────
-async function fetchBackendReciters(qKey, surahNumber) {
+async function fetchBackendReciters(qKey, surahNumber, signal = null) {
   const rKey = `${qKey}:${surahNumber}`;
   const cached = recitersCache.get(rKey);
   if (cached && cached.exp > Date.now()) return cached.items;
   try {
     const d = await fetchJsonWithRetry(
       `/api/audio/reciters?qiraa=${encodeURIComponent(qKey)}&surah=${surahNumber}`,
-      { retries: 1, timeoutMs: 10000 },
+      { retries: 1, timeoutMs: 10000, signal },
     );
     const items = d?.reciters || [];
     recitersCache.set(rKey, { exp: Date.now() + AUDIO_MAP_TTL, items });
@@ -536,7 +555,7 @@ async function fetchBackendReciters(qKey, surahNumber) {
   }
 }
 
-async function fetchBackendAudioMap(qKey, surahNumber, reciterId = null) {
+async function fetchBackendAudioMap(qKey, surahNumber, reciterId = null, signal = null) {
   const cKey = `audiomap:${qKey}:${surahNumber}:${reciterId || 'auto'}`;
   const cached = audioMapCache.get(cKey);
   if (cached && cached.exp > Date.now()) return cached.data;
@@ -544,7 +563,7 @@ async function fetchBackendAudioMap(qKey, surahNumber, reciterId = null) {
   try {
     let url = `/api/audio/surah-map?qiraa=${encodeURIComponent(qKey)}&surah=${surahNumber}`;
     if (reciterId) url += `&reciter=${encodeURIComponent(reciterId)}`;
-    const data = await fetchJsonWithRetry(url, { retries: 1, timeoutMs: 14000 });
+    const data = await fetchJsonWithRetry(url, { retries: 1, timeoutMs: 14000, signal });
     if (data?.available) {
       audioMapCache.set(cKey, { exp: Date.now() + AUDIO_MAP_TTL, data });
       return data;
@@ -556,12 +575,12 @@ async function fetchBackendAudioMap(qKey, surahNumber, reciterId = null) {
   }
 }
 
-async function resolveAudioSources(chosen, surahNumber) {
+async function resolveAudioSources(chosen, surahNumber, signal = null) {
   const pairs = await Promise.all(chosen.map(async q => {
     const prefReciter = selectedReciters[q.key] || null;
     const [res, reciters] = await Promise.all([
-      fetchBackendAudioMap(q.key, surahNumber, prefReciter),
-      fetchBackendReciters(q.key, surahNumber),
+      fetchBackendAudioMap(q.key, surahNumber, prefReciter, signal),
+      fetchBackendReciters(q.key, surahNumber, signal),
     ]);
 
     if (!res || !res.available) {
@@ -613,12 +632,31 @@ function buildDefaultAudioSources(chosen) {
 
 async function onReciterChange(qKey, newReciterId) {
   if (!curSurah) return;
+  const surahAtStart = curSurah.number;
+  const ticketAtStart = loadTicket;
+  if (reciterAbortControllers[qKey]) {
+    reciterAbortControllers[qKey].abort();
+  }
+  const ctrl = new AbortController();
+  reciterAbortControllers[qKey] = ctrl;
+
   const rTicket = (reciterTickets[qKey] = (reciterTickets[qKey] || 0) + 1);
   selectedReciters[qKey] = newReciterId;
   stopAll();
   const chosen = window._lastRenderArgs?.chosen || QIRAAT.filter(q => selected.has(q.key));
-  const res = await fetchBackendAudioMap(qKey, curSurah.number, newReciterId);
-  if (rTicket !== reciterTickets[qKey]) return;
+  const res = await fetchBackendAudioMap(qKey, surahAtStart, newReciterId, ctrl.signal);
+  if (reciterAbortControllers[qKey] === ctrl) {
+    delete reciterAbortControllers[qKey];
+  }
+  if (
+    ctrl.signal.aborted ||
+    !curSurah ||
+    curSurah.number !== surahAtStart ||
+    ticketAtStart !== loadTicket ||
+    rTicket !== reciterTickets[qKey]
+  ) {
+    return;
+  }
   const existingReciters = resolvedAudioSources[qKey]?.reciters || [];
 
   if (res?.available && res.mode === 'ayah' && res.ayah_map) {
@@ -779,8 +817,10 @@ async function loadContent() {
   const startEl = document.getElementById('r-start');
   const endEl   = document.getElementById('r-end');
   const max   = curSurah.numberOfAyahs;
-  const start = Math.trunc(Number(startEl.value)) || 1;
-  const end   = Math.trunc(Number(endEl.value))   || max;
+  const startRaw = startEl.value.trim();
+  const endRaw   = endEl.value.trim();
+  const start = startRaw === '' ? 1 : Math.trunc(Number(startRaw));
+  const end   = endRaw   === '' ? max : Math.trunc(Number(endRaw));
   if (!Number.isFinite(start) || !Number.isFinite(end) || start < 1 || end > max || start > end) {
     toast(`المدى يجب بين 1 و${max}`);
     return;
@@ -790,7 +830,10 @@ async function loadContent() {
 
   syncUrlState();
   document.getElementById('btn-go')?.classList.remove('is-dirty');
+  abortPendingFetches();
   stopAll();
+  const contentCtrl = new AbortController();
+  contentAbortController = contentCtrl;
   document.getElementById('content').innerHTML = `${workspaceHeaderMarkup()}
     <div class="v-window" style="max-width:520px;margin:0 auto">
       <div class="v-titlebar"><span>تحميل البيانات</span><span class="mono">WAIT</span></div>
@@ -809,13 +852,13 @@ async function loadContent() {
       url: `/api/surah/${curSurah.number}?qiraat=${encodeURIComponent(reqKeys.join(','))}&compact=1`,
       ttlMs: EDITION_TTL,
       retries: 2,
+      signal: contentCtrl.signal,
       shouldCache: (resp) => {
         if (!resp?.data) return false;
         if (resp?.meta?.qf_qiraat?.status === 'error') return false;
         return !Object.values(resp.data).some(entry => entry?.fetch_status === 'error');
       },
     });
-    qfQiraatMeta = d?.meta?.qf_qiraat || { enabled: false, status: 'disabled' };
     const sharedVariants = d?.meta?.shared_variants || {};
     if (d?.data) {
       const hafsAyahs = d.data.hafs?.ayahs || null;
@@ -839,8 +882,8 @@ async function loadContent() {
       }
     }
   } catch (err) {
+    if (contentCtrl.signal.aborted || ticket !== loadTicket) return;
     console.error(err);
-    if (ticket !== loadTicket) return;
     document.getElementById('content').innerHTML = `${workspaceHeaderMarkup()}
       <div class="empty-state v-window">
         <div class="v-titlebar"><span>خطأ في الاتصال</span><span class="mono">ERR</span></div>
@@ -853,18 +896,20 @@ async function loadContent() {
     return;
   }
 
-  if (ticket !== loadTicket) return;
+  if (contentCtrl.signal.aborted || ticket !== loadTicket) return;
   window._lastRenderArgs = { chosen, textData, fallbackFlags, fetchMeta, variantsMap, countNotesMap, hasQfMap, start, end };
   renderCurrentView(chosen, textData, start, end, buildDefaultAudioSources(chosen), fallbackFlags, fetchMeta, variantsMap, countNotesMap, hasQfMap);
 
-  resolveAudioSources(chosen, curSurah.number)
+  const audioCtrl = new AbortController();
+  audioAbortController = audioCtrl;
+  resolveAudioSources(chosen, curSurah.number, audioCtrl.signal)
     .then(sources => {
-      if (ticket !== loadTicket) return;
+      if (audioCtrl.signal.aborted || ticket !== loadTicket) return;
       resolvedAudioSources = sources;
       hydrateAudioSlots(chosen, textData, start, end, sources);
     })
     .catch(err => {
-      if (ticket !== loadTicket) return;
+      if (audioCtrl.signal.aborted || ticket !== loadTicket) return;
       console.warn('Audio hydration failed:', err);
       toast('تعذّر تجهيز بعض مصادر الصوت');
     });
@@ -886,6 +931,10 @@ function buildMushafRecitersBar(chosen, audioSources) {
 }
 
 function hydrateAudioSlots(chosen, textData, start, end, audioSources) {
+  const activeEl = document.activeElement;
+  const focusedReciterQKey = activeEl?.classList?.contains('reciter-select') ? activeEl.dataset.qkey : null;
+  const focusedInMushaf = Boolean(focusedReciterQKey && activeEl.closest('#mushaf-reciters-slot'));
+
   const mushafRecitersSlot = document.getElementById('mushaf-reciters-slot');
   if (mushafRecitersSlot) {
     mushafRecitersSlot.innerHTML = buildMushafRecitersBar(chosen, audioSources);
@@ -942,6 +991,17 @@ function hydrateAudioSlots(chosen, textData, start, end, audioSources) {
       }
     }
   });
+
+  if (focusedReciterQKey) {
+    const escKey = typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+      ? CSS.escape(focusedReciterQKey)
+      : focusedReciterQKey;
+    const scope = focusedInMushaf
+      ? document.getElementById('mushaf-reciters-slot')
+      : document.querySelector(`.cmp-head .reciter-slot[data-qkey="${escKey}"]`);
+    const nextSel = scope?.querySelector(`.reciter-select[data-qkey="${escKey}"]`);
+    if (nextSel) nextSel.focus();
+  }
 }
 
 function renderCurrentView(chosen, textData, start, end, audioSources, fallbackFlags, fetchMeta, variantsMap, countNotesMap, hasQfMap = {}) {
@@ -1107,8 +1167,9 @@ document.addEventListener('keydown', (e) => {
   const trk = e.target.closest('.prog-track');
   if (!trk) return;
   const player = trk.closest('.audio-player');
-  const a = player ? audios[player.dataset.pid] : null;
-  if (!a) return;
+  const pid = player ? player.dataset.pid : '';
+  const a = pid ? audios[pid] : null;
+  if (!a || (a._isSharedTimed && a._activePid !== pid)) return;
   let handled = true;
   if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
     const delta = e.key === 'ArrowRight' ? 5 : -5;
@@ -1168,7 +1229,7 @@ document.addEventListener('click', (e) => {
   const closeBtn = e.target.closest('.qv-close-btn');
   if (closeBtn) {
     const insp = closeBtn.closest('.qv-inspector');
-    if (insp) closeVariantInspector(insp);
+    if (insp) closeVariantInspector(insp, { restoreFocus: true });
     return;
   }
 
@@ -1180,7 +1241,11 @@ document.addEventListener('click', (e) => {
 
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
-    document.querySelectorAll('.qv-inspector').forEach(closeVariantInspector);
+    const openInspectors = document.querySelectorAll('.qv-inspector');
+    if (!openInspectors.length) return;
+    const activeInsp = document.activeElement?.closest?.('.qv-inspector');
+    const focusTarget = activeInsp || openInspectors[openInspectors.length - 1];
+    openInspectors.forEach(insp => closeVariantInspector(insp, { restoreFocus: insp === focusTarget }));
   }
 });
 
@@ -1189,13 +1254,17 @@ function _riwayaDisplayName(qKey) {
   return found ? (found.displayName || found.rawiName || qKey) : qKey;
 }
 
-function closeVariantInspector(inspEl) {
+function closeVariantInspector(inspEl, { restoreFocus = false } = {}) {
   if (!inspEl) return;
+  const trigger = inspectorTriggers.get(inspEl);
   const host = inspEl.closest('.q-card, .cmp-ayah');
   if (host) {
     host.querySelectorAll('[aria-expanded="true"]').forEach(el => el.setAttribute('aria-expanded', 'false'));
   }
   inspEl.remove();
+  if (restoreFocus && trigger && trigger.isConnected) {
+    trigger.focus();
+  }
 }
 
 async function fetchJunctureDetail(junctureId) {
@@ -1282,6 +1351,7 @@ async function openVariantInspector(trigger) {
   insp.dataset.qkey = qKey;
   insp.dataset.ayah = ayah;
   insp.dataset.vidx = String(vIdx);
+  inspectorTriggers.set(insp, trigger);
 
   const needsDetail = v.source === 'quran_foundation' && Number.isInteger(Number(v.juncture_id)) && Number(v.juncture_id) > 0;
   insp.innerHTML = `<div class="v-titlebar">
@@ -1332,72 +1402,111 @@ function _playNextInSequence(qKey, ayah) {
   }
 }
 
-async function togglePlay(pid, rawUrl, { startMs = null, endMs = null, qKey = '', ayah = 0, extraUrl = null } = {}) {
-  Object.entries(audios).forEach(([k, a]) => {
-    if (k !== pid && !a.paused) { a.pause(); setState(k, 'idle'); }
-  });
+function _shouldDeferToProxyError(a, err) {
+  return !a._proxied && buildProxyAudioUrl(a._origUrl)
+    && (a.error != null || err?.name === 'NotSupportedError');
+}
 
+function _restoreMainAudioUrl(a, rawUrl) {
+  a._playingExtra = false;
+  a._proxied = false;
+  const mainUrl = normalizeAudioUrl(rawUrl);
+  if (mainUrl) {
+    a._origUrl = mainUrl;
+    a.src = mainUrl;
+    a._srcSet = true;
+  }
+}
+
+async function togglePlay(pid, rawUrl, { startMs = null, endMs = null, qKey = '', ayah = 0, extraUrl = null } = {}) {
   const hasWindow = Number.isFinite(startMs) && Number.isFinite(endMs) && endMs > startMs;
   const startSec = hasWindow ? startMs / 1000 : null;
   const endSec   = hasWindow ? endMs   / 1000 : null;
+  const cleanUrl = normalizeAudioUrl(rawUrl);
+  const sharedKey = hasWindow && cleanUrl ? `${qKey}|${cleanUrl}` : null;
 
-  let a = audios[pid];
+  let a = sharedKey ? timedSurahAudios[sharedKey] : audios[pid];
+
+  Object.entries(audios).forEach(([k, other]) => {
+    if (k !== pid && other && other !== a && !other.paused) {
+      other.pause();
+      setState(k, 'idle');
+    }
+  });
+
+  if (a && a._isSharedTimed && a._activePid && a._activePid !== pid) {
+    if (!a.paused) a.pause();
+    setState(a._activePid, 'idle');
+    resetBar(a._activePid);
+  }
+
   if (!a) {
     a = new Audio();
     a._proxied = false;
     a._stopped = false;
+    a._isSharedTimed = Boolean(sharedKey);
+    a._activePid = pid;
+    a._activeQKey = qKey;
+    a._activeAyah = ayah;
     a._windowStartSec = startSec;
     a._windowEndSec = endSec;
     a._extraUrl = extraUrl ? normalizeAudioUrl(extraUrl) : null;
     a._playingExtra = false;
+    if (sharedKey) timedSurahAudios[sharedKey] = a;
     audios[pid] = a;
 
     a.addEventListener('timeupdate', () => {
       if (a._stopped) return;
-      updateBar(pid, a);
+      const curPid = a._activePid;
+      if (!curPid) return;
+      updateBar(curPid, a);
       if (Number.isFinite(a._windowEndSec) && a.currentTime >= a._windowEndSec) {
         a.pause();
         a.currentTime = a._windowStartSec || 0;
-        setState(pid, 'idle');
-        resetBar(pid);
-        _playNextInSequence(qKey, ayah);
+        setState(curPid, 'idle');
+        resetBar(curPid);
+        _playNextInSequence(a._activeQKey, a._activeAyah);
       }
     });
 
     a.addEventListener('ended', () => {
       if (a._stopped) return;
+      const curPid = a._activePid;
+      const curQKey = a._activeQKey;
+      const curAyah = a._activeAyah;
+      if (a._isSharedTimed) {
+        setState(curPid, 'idle');
+        resetBar(curPid);
+        _playNextInSequence(curQKey, curAyah);
+        return;
+      }
       if (a._extraUrl && !a._playingExtra) {
         a._playingExtra = true;
         a._proxied = false;
         a._origUrl = a._extraUrl;
         a.src = a._extraUrl;
         a.playbackRate = playbackSpeed;
-        a.play().catch(() => {
+        a.play().catch((err) => {
           if (a._stopped) return;
-          a._playingExtra = false;
-          setState(pid, 'idle');
-          resetBar(pid);
-          _playNextInSequence(qKey, ayah);
+          if (_shouldDeferToProxyError(a, err)) return;
+          _restoreMainAudioUrl(a, rawUrl);
+          setState(curPid, 'idle');
+          resetBar(curPid);
+          if (err?.name !== 'AbortError') toast('تعذّر تشغيل الصوت');
         });
         return;
       }
       if (a._playingExtra) {
-        a._playingExtra = false;
-        a._proxied = false;
-        const mainUrl = normalizeAudioUrl(rawUrl);
-        if (mainUrl) {
-          a._origUrl = mainUrl;
-          a.src = mainUrl;
-          a._srcSet = true;
-        }
+        _restoreMainAudioUrl(a, rawUrl);
       }
-      setState(pid, 'idle');
-      resetBar(pid);
-      _playNextInSequence(qKey, ayah);
+      setState(curPid, 'idle');
+      resetBar(curPid);
+      _playNextInSequence(curQKey, curAyah);
     });
 
     a.addEventListener('error', () => {
       if (a._stopped) return;
+      const curPid = a._activePid;
       if (!a._proxied && a._origUrl) {
         const proxyUrl = buildProxyAudioUrl(a._origUrl);
         if (proxyUrl) {
@@ -1410,11 +1519,12 @@ async function togglePlay(pid, rawUrl, { startMs = null, endMs = null, qKey = ''
               try { a.currentTime = a._windowStartSec; } catch {}
             }
             a.play().then(() => {
-              if (!a._stopped) setState(pid, 'playing');
+              if (!a._stopped) setState(a._activePid, 'playing');
             }).catch(() => {
               if (!a._stopped) {
+                if (a._playingExtra) _restoreMainAudioUrl(a, rawUrl);
                 toast('ملف الصوت غير متاح');
-                setState(pid, 'idle');
+                setState(a._activePid, 'idle');
               }
             });
           };
@@ -1428,22 +1538,24 @@ async function togglePlay(pid, rawUrl, { startMs = null, endMs = null, qKey = ''
         }
       }
       if (a._playingExtra) {
-        a._playingExtra = false;
+        _restoreMainAudioUrl(a, rawUrl);
+      } else {
+        a._srcSet = false;
         a._proxied = false;
-        const mainUrl = normalizeAudioUrl(rawUrl);
-        if (mainUrl) {
-          a._origUrl = mainUrl;
-          a.src = mainUrl;
-          a._srcSet = true;
-        }
       }
       toast('ملف الصوت غير متاح أو هناك مشكلة في الاتصال');
-      setState(pid, 'idle');
+      setState(curPid, 'idle');
     });
+  } else {
+    a._activePid = pid;
+    a._activeQKey = qKey;
+    a._activeAyah = ayah;
+    a._windowStartSec = startSec;
+    a._windowEndSec = endSec;
+    audios[pid] = a;
   }
 
   if (!a._srcSet) {
-    const cleanUrl = normalizeAudioUrl(rawUrl);
     if (!cleanUrl) {
       toast('تعذّر تحميل الصوت');
       setState(pid, 'idle');
@@ -1461,7 +1573,7 @@ async function togglePlay(pid, rawUrl, { startMs = null, endMs = null, qKey = ''
     const seekToWindow = () => {
       if (Number.isFinite(a._windowStartSec)) {
         try {
-          if (a.currentTime < a._windowStartSec || a.currentTime >= a._windowEndSec) {
+          if (a.ended || a.currentTime < a._windowStartSec || a.currentTime >= a._windowEndSec) {
             a.currentTime = a._windowStartSec;
           }
         } catch {}
@@ -1473,14 +1585,12 @@ async function togglePlay(pid, rawUrl, { startMs = null, endMs = null, qKey = ''
       seekToWindow();
     }
     a.play().then(() => {
-      if (!a._stopped) setState(pid, 'playing');
+      if (!a._stopped && a._activePid === pid) setState(pid, 'playing');
     }).catch(err => {
       if (a._stopped) return;
       console.error('Audio play error:', err);
-      const shouldDeferToError = !a._proxied && buildProxyAudioUrl(a._origUrl)
-        && (a.error != null || err?.name === 'NotSupportedError');
-      if (shouldDeferToError) return;
-      setState(pid, 'idle');
+      if (_shouldDeferToProxyError(a, err)) return;
+      if (a._activePid === pid) setState(pid, 'idle');
       if (err?.name !== 'AbortError') toast('تعذّر تشغيل الصوت');
     });
   } else {
@@ -1522,7 +1632,7 @@ function resetBar(pid) { updateBar(pid, { currentTime: 0, duration: 0 }); }
 
 function seek(pid, e, el) {
   const a = audios[pid];
-  if (!a) return;
+  if (!a || (a._isSharedTimed && a._activePid !== pid)) return;
   const r = el.getBoundingClientRect();
   if (!Number.isFinite(r.width) || r.width <= 0) return;
   const x = Math.max(0, Math.min(r.width, e.clientX - r.left));
@@ -1537,16 +1647,21 @@ function seek(pid, e, el) {
 }
 
 function stopAll() {
-  Object.values(audios).forEach(a => {
+  const seen = new Set();
+  [...Object.values(audios), ...Object.values(timedSurahAudios)].forEach(a => {
+    if (!a || seen.has(a)) return;
+    seen.add(a);
     a._stopped = true;
     a._origUrl = null;
     try {
       a.pause();
       a.removeAttribute('src');
+      a.load();
       a._srcSet = false;
     } catch {}
   });
   audios = {};
+  timedSurahAudios = {};
 }
 
 window.toggleSB = toggleSB;

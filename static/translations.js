@@ -8,7 +8,6 @@
     normalizeArabicSearch,
     initTheme,
     toast,
-    copyText,
     toggleQiraatBar,
     fmtTime,
     createCache,
@@ -36,6 +35,8 @@
   let audioOnly       = false;
   let pickerOpen      = false;
   let loadTicket      = 0;
+  let contentAbortController = null;
+  let lastPickerTrigger      = null;
   let autoPlayEnabled = false;
   let playbackSpeed   = 1;
 
@@ -122,7 +123,9 @@
   function resetBar(pid) {
     const bar = document.getElementById(`pbar-${pid}`);
     const tim = document.getElementById(`ptim-${pid}`);
+    const trk = document.getElementById(`ptrk-${pid}`);
     if (bar) bar.style.width = '0%';
+    if (trk) trk.setAttribute('aria-valuenow', '0');
     if (tim) tim.textContent = '0:00';
   }
 
@@ -158,6 +161,7 @@
         try {
           a.pause();
           a.removeAttribute('src');
+          a.load();
           a._srcSet = false;
         } catch {}
       }
@@ -316,7 +320,7 @@
 
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && pickerOpen) {
-      openPicker(false);
+      openPicker(false, { restoreFocus: true });
       return;
     }
     const trk = e.target.closest('.prog-track');
@@ -410,15 +414,25 @@
     });
   }
 
-  function openPicker(open) {
+  function openPicker(open, { restoreFocus = false } = {}) {
+    const wasOpen = pickerOpen;
     pickerOpen = Boolean(open);
+    if (!wasOpen && pickerOpen) {
+      lastPickerTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    }
     const panel = document.getElementById('tr-picker-panel');
     const toggleBtn = document.getElementById('tr-picker-toggle');
-    if (panel) panel.style.display = pickerOpen ? 'block' : 'none';
+    if (panel) panel.classList.toggle('is-hidden', !pickerOpen);
     if (toggleBtn) {
       toggleBtn.setAttribute('aria-expanded', String(pickerOpen));
       const cnt = getFilteredCatalog().length;
       toggleBtn.textContent = pickerOpen ? `إخفاء القائمة (${cnt})` : `القائمة (${cnt})`;
+    }
+    if (wasOpen && !pickerOpen && restoreFocus) {
+      const target = (lastPickerTrigger && lastPickerTrigger.isConnected)
+        ? lastPickerTrigger
+        : toggleBtn;
+      target?.focus();
     }
   }
 
@@ -476,6 +490,10 @@
   function renderEmptySelection() {
     const content = document.getElementById('content');
     if (!content) return;
+    if (contentAbortController) {
+      contentAbortController.abort();
+      contentAbortController = null;
+    }
     stopAll();
     content.innerHTML = `${workspaceHeaderMarkup()}<div class="empty-state v-window">
       <div class="v-titlebar"><span>تنبيه</span><span class="mono">READY</span></div>
@@ -510,7 +528,7 @@
   function filterCatalog(q) {
     searchQuery = q || '';
     const clearBtn = document.getElementById('tr-clear-search');
-    if (clearBtn) clearBtn.style.display = searchQuery ? 'inline-flex' : 'none';
+    if (clearBtn) clearBtn.classList.toggle('is-hidden', !searchQuery);
     buildChips();
     openPicker(true);
   }
@@ -549,8 +567,8 @@
     }
 
     if (!items.length) {
-      wrap.innerHTML = '<div class="tr-more-hint" style="padding:12px">لا توجد ترجمات مطابقة للبحث</div>';
-      if (moreEl) moreEl.style.display = 'none';
+      wrap.innerHTML = '<div class="tr-more-hint tr-more-hint-padded">لا توجد ترجمات مطابقة للبحث</div>';
+      if (moreEl) moreEl.classList.add('is-hidden');
       return;
     }
 
@@ -598,9 +616,9 @@
     if (moreEl) {
       if (items.length > 120) {
         moreEl.textContent = `يتم عرض أول 120 نتيجة من أصل ${items.length} — اختر لغة أو ابحث لتضييق النتائج`;
-        moreEl.style.display = 'block';
+        moreEl.classList.remove('is-hidden');
       } else {
-        moreEl.style.display = 'none';
+        moreEl.classList.add('is-hidden');
       }
     }
   }
@@ -617,6 +635,7 @@
       });
       catalog = (d.items || []).filter(x => x.mode === 'ayah-text');
 
+      const prevSelected = Array.from(selected);
       if (catalog.length) {
         const validKeys = new Set(catalog.map(x => x.key));
         const filtered = Array.from(selected).filter(k => validKeys.has(k)).slice(0, MAX_TRANSLATIONS);
@@ -632,14 +651,25 @@
         if (en) selected.add(en.key);
       }
 
+      const nextSelected = Array.from(selected);
+      const selectionChanged =
+        prevSelected.length !== nextSelected.length ||
+        prevSelected.some((k, idx) => k !== nextSelected[idx]);
+
       populateLangFilter();
       renderSelectedBar();
       buildChips();
       openPicker(false);
+
+      if (curSurah && selectionChanged) {
+        syncUrlState();
+        if (selected.size) loadContent();
+        else renderEmptySelection();
+      }
     } catch {
       if (wrap) {
-        wrap.innerHTML = `<div class="tr-more-hint" style="padding:12px">تعذّر تحميل قائمة الترجمات
-          <button type="button" class="v-btn" style="margin-right:8px" data-action="retry-catalog">إعادة المحاولة</button></div>`;
+        wrap.innerHTML = `<div class="tr-more-hint tr-more-hint-padded">تعذّر تحميل قائمة الترجمات
+          <button type="button" class="v-btn tr-retry-btn" data-action="retry-catalog">إعادة المحاولة</button></div>`;
       }
       toast('تعذّر تحميل قائمة الترجمات');
     }
@@ -713,9 +743,24 @@
   function normalizeRange(maxAyah) {
     const sEl = document.getElementById('r-start');
     const eEl = document.getElementById('r-end');
-    const start = Math.max(1, Math.trunc(Number(sEl.value)) || 1);
-    const endInput = Math.trunc(Number(eEl.value)) || maxAyah;
-    const end = Math.min(maxAyah, Math.max(start, endInput));
+    const startRaw = sEl.value.trim();
+    const endRaw = eEl.value.trim();
+    const rawStart = startRaw === '' ? 1 : Math.trunc(Number(startRaw));
+    const rawEnd = endRaw === '' ? maxAyah : Math.trunc(Number(endRaw));
+    const isInvalid =
+      !Number.isFinite(rawStart) ||
+      !Number.isFinite(rawEnd) ||
+      rawStart < 1 ||
+      rawStart > maxAyah ||
+      rawEnd < 1 ||
+      rawEnd > maxAyah ||
+      rawStart > rawEnd;
+    if (isInvalid) {
+      toast(`المدى يجب بين 1 و${maxAyah}`);
+    }
+    const start = Number.isFinite(rawStart) ? Math.min(maxAyah, Math.max(1, rawStart)) : 1;
+    const endClamped = Number.isFinite(rawEnd) ? Math.min(maxAyah, Math.max(1, rawEnd)) : maxAyah;
+    const end = Math.max(start, endClamped);
     sEl.value = String(start);
     eEl.value = String(end);
     return { start, end };
@@ -838,6 +883,11 @@
     }
     normalizeRange(curSurah.numberOfAyahs);
     syncUrlState();
+    if (contentAbortController) {
+      contentAbortController.abort();
+    }
+    const contentCtrl = new AbortController();
+    contentAbortController = contentCtrl;
     stopAll();
     const ticket = ++loadTicket;
     document.getElementById('content').innerHTML = `${workspaceHeaderMarkup()}
@@ -852,15 +902,16 @@
         key: `translations:${curSurah.number}:${keys.slice().sort().join(',')}`,
         url: `/api/translations/surah/${curSurah.number}?keys=${encodeURIComponent(keys.join(','))}`,
         ttlMs: 1000 * 60 * 60 * 6,
+        signal: contentCtrl.signal,
         shouldCache: (resp) => {
           if (!resp?.data) return false;
           return !Object.values(resp.data).some(e => e?.fetch_status === 'error');
         },
       });
-      if (ticket !== loadTicket) return;
+      if (contentCtrl.signal.aborted || ticket !== loadTicket) return;
       renderPayload(payload);
     } catch (err) {
-      if (ticket !== loadTicket) return;
+      if (contentCtrl.signal.aborted || ticket !== loadTicket) return;
       document.getElementById('content').innerHTML = `${workspaceHeaderMarkup()}
         <div class="empty-state v-window">
           <div class="v-titlebar"><span>خطأ</span><span class="mono">ERR</span></div>
@@ -908,7 +959,7 @@
     document.getElementById('tr-clear-search')?.addEventListener('click', () => clearCatalogSearch());
     document.getElementById('tr-audio-only')?.addEventListener('change', (e) => toggleAudioOnly(e.target.checked));
     document.getElementById('tr-picker-toggle')?.addEventListener('click', () => togglePicker());
-    document.getElementById('tr-picker-close')?.addEventListener('click', () => openPicker(false));
+    document.getElementById('tr-picker-close')?.addEventListener('click', () => openPicker(false, { restoreFocus: true }));
     document.getElementById('btn-go')?.addEventListener('click', () => loadContent());
     ['r-start', 'r-end'].forEach(id => {
       document.getElementById(id)?.addEventListener('keydown', (e) => {

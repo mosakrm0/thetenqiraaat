@@ -1,4 +1,5 @@
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -357,25 +358,71 @@ class TestQFQiraatService(unittest.TestCase):
             self.assertEqual(v_res['junctures'][0]['readings'][0]['riwayat'], ['hisham'])
 
     def test_qa003_token_refresh_avoids_double_refresh(self):
+        try:
+            with patch.object(config, 'QF_QIRAAT_ENABLED', True), \
+                 patch.object(config, 'QF_CLIENT_ID', 'cid'), \
+                 patch.object(config, 'QF_CLIENT_SECRET', 'sec'), \
+                 patch('services.qf_qiraat.qf_qiraat_request_token', return_value=('fresh_tok', time.time() + 3600)) as mock_req:
+                with qf_svc._qf_qiraat_token_lock:
+                    qf_svc._qf_qiraat_token['value'] = 'new_tok'
+                    qf_svc._qf_qiraat_token['exp'] = 9999999999.0
+
+                tok = qf_svc.qf_qiraat_get_token(MagicMock(), force_refresh=True, failed_token='old_tok')
+                self.assertEqual(tok, 'new_tok')
+                mock_req.assert_not_called()
+
+                with qf_svc._qf_qiraat_token_lock:
+                    qf_svc._qf_qiraat_token['value'] = 'old_tok'
+                    qf_svc._qf_qiraat_token['exp'] = 9999999999.0
+
+                tok2 = qf_svc.qf_qiraat_get_token(MagicMock(), force_refresh=True, failed_token='old_tok')
+                self.assertEqual(tok2, 'fresh_tok')
+                mock_req.assert_called_once()
+        finally:
+            qf_svc.qf_qiraat_reset_token()
+
+    def test_qa003_norm_uthmani_diff_preserves_silah_and_imalah(self):
+        # Small letters / Silah (\u06E5-\u06E8) and Imalah (\u06EA) must be preserved
+        self.assertNotEqual(qf_svc._norm_uthmani_diff('بِهِۦ'), qf_svc._norm_uthmani_diff('بِهِ'))
+        self.assertNotEqual(qf_svc._norm_uthmani_diff('مَجۡر۪ىٰهَا'), qf_svc._norm_uthmani_diff('مَجۡرَىٰهَا'))
+        # Waqf stop signs (\u06D6-\u06E0, \u06E9, \u06ED) are still stripped
+        self.assertEqual(qf_svc._norm_uthmani_diff('مَـٰلِكِ\u06D6'), qf_svc._norm_uthmani_diff('مَـٰلِكِ'))
+
+    def test_qa023_qf_qiraat_request_token_null_expires_in(self):
+        sess = MagicMock()
+        sess.post.return_value = _make_resp(200, {'access_token': 'tok-q', 'expires_in': None})
+        with patch.object(config, 'QF_CLIENT_ID', 'cid'), \
+             patch.object(config, 'QF_CLIENT_SECRET', 'sec'):
+            tok, exp = qf_svc.qf_qiraat_request_token(sess)
+        self.assertEqual(tok, 'tok-q')
+        self.assertGreater(exp - time.time(), 3500)
+
+    def test_qa036_chapter_404_uses_negative_ttl(self):
         with patch.object(config, 'QF_QIRAAT_ENABLED', True), \
              patch.object(config, 'QF_CLIENT_ID', 'cid'), \
              patch.object(config, 'QF_CLIENT_SECRET', 'sec'), \
-             patch('services.qf_qiraat.qf_qiraat_request_token', return_value=('fresh_tok', 3600)) as mock_req:
-            with qf_svc._qf_qiraat_token_lock:
-                qf_svc._qf_qiraat_token['value'] = 'new_tok'
-                qf_svc._qf_qiraat_token['expires_at'] = 9999999999.0
+             patch.object(config, 'QF_QIRAAT_CACHE_TTL_SEC', 21600), \
+             patch.object(config, 'QF_QIRAAT_NEGATIVE_TTL_SEC', 900), \
+             patch('services.qf_qiraat.get_http_session') as mock_sess_fn:
+            sess = MagicMock()
+            mock_sess_fn.return_value = sess
+            sess.post.return_value = _make_resp(200, {'access_token': 'tok-ok', 'expires_in': 3600})
+            sess.get.return_value = _make_resp(404, {'error': 'Not found'})
 
-            tok = qf_svc.qf_qiraat_get_token(MagicMock(), force_refresh=True, failed_token='old_tok')
-            self.assertEqual(tok, 'new_tok')
-            mock_req.assert_not_called()
+            v1, m1 = qf_svc.qf_get_chapter_variants(114, ['hisham'])
+            self.assertEqual(v1, {})
+            self.assertEqual(m1['status'], 'live')
 
-            with qf_svc._qf_qiraat_token_lock:
-                qf_svc._qf_qiraat_token['value'] = 'old_tok'
-                qf_svc._qf_qiraat_token['expires_at'] = 9999999999.0
+            row = self.tmp_cache._conn.execute(
+                "SELECT expires_at FROM cache_entries WHERE key LIKE 'qf_qiraat_chapter_v1_114_%'"
+            ).fetchone()
+            self.assertIsNotNone(row)
+            self.assertLessEqual(row[0] - time.time(), 905)
 
-            tok2 = qf_svc.qf_qiraat_get_token(MagicMock(), force_refresh=True, failed_token='old_tok')
-            self.assertEqual(tok2, 'fresh_tok')
-            mock_req.assert_called_once()
+            v2, m2 = qf_svc.qf_get_chapter_variants(114, ['hisham'])
+            self.assertEqual(v2, {})
+            self.assertEqual(m2['status'], 'cached')
+            self.assertEqual(sess.get.call_count, 1)
 
 
 if __name__ == '__main__':

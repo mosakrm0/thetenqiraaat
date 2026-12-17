@@ -10,11 +10,15 @@ logger = logging.getLogger(__name__)
 
 def get_db_connection(db_path: Path | str | None = None):
     target = str(db_path or DB_PATH)
-    conn = sqlite3.connect(target, timeout=5.0)
-    conn.row_factory = sqlite3.Row
-    conn.execute('PRAGMA busy_timeout=5000;')
-    conn.execute('PRAGMA synchronous=NORMAL;')
-    return conn
+    conn = sqlite3.connect(target, timeout=15.0)
+    try:
+        conn.row_factory = sqlite3.Row
+        conn.execute('PRAGMA busy_timeout=15000;')
+        conn.execute('PRAGMA synchronous=NORMAL;')
+        return conn
+    except Exception:
+        conn.close()
+        raise
 
 
 def _migrate_db(conn: sqlite3.Connection):
@@ -199,6 +203,25 @@ def _migrate_db(conn: sqlite3.Connection):
             conn.rollback()
             raise
 
+    if version < 5:
+        conn.execute('BEGIN IMMEDIATE')
+        try:
+            conn.execute('DROP INDEX IF EXISTS idx_variants_surah_qiraa')
+            conn.execute('DROP INDEX IF EXISTS idx_variants_surah_qiraa_ayah')
+            conn.execute('DROP INDEX IF EXISTS idx_count_notes_surah')
+            conn.execute('DROP INDEX IF EXISTS idx_ayahs_surah_qiraa')
+
+            conn.execute('CREATE INDEX IF NOT EXISTS idx_ayahs_surah_qiraa_ayah ON ayahs(surah, qiraa, ayah)')
+            conn.execute('CREATE INDEX IF NOT EXISTS idx_variants_surah_ayah_id ON qiraat_variants(surah, ayah, id)')
+            conn.execute('CREATE INDEX IF NOT EXISTS idx_variants_source ON qiraat_variants(source)')
+            conn.execute('CREATE INDEX IF NOT EXISTS idx_count_notes_surah_ayah ON ayah_count_notes(surah, kufi_ayah, id)')
+
+            conn.execute('PRAGMA user_version = 5')
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+
 
 def init_db(db_path: Path | str | None = None):
     target = str(db_path or DB_PATH)
@@ -207,60 +230,70 @@ def init_db(db_path: Path | str | None = None):
         conn.execute('PRAGMA busy_timeout=30000;')
         conn.execute('PRAGMA journal_mode=WAL;')
         c = conn.cursor()
+
+        existing_tables = {
+            row[0]
+            for row in c.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' "
+                "AND name IN ('ayahs', 'qiraat_variants', 'ayah_count_notes')"
+            ).fetchall()
+        }
+        is_brand_new = len(existing_tables) == 0
+
         c.execute('''CREATE TABLE IF NOT EXISTS ayahs (
-            id    INTEGER PRIMARY KEY AUTOINCREMENT,
-            surah INTEGER NOT NULL,
-            ayah  INTEGER NOT NULL,
-            qiraa TEXT NOT NULL,
-            text  TEXT NOT NULL,
+            id    INTEGER PRIMARY KEY,
+            surah INTEGER NOT NULL CHECK(surah BETWEEN 1 AND 114),
+            ayah  INTEGER NOT NULL CHECK(ayah >= 1),
+            qiraa TEXT NOT NULL CHECK(length(trim(qiraa)) > 0),
+            text  TEXT NOT NULL CHECK(length(trim(text)) > 0),
             UNIQUE(surah, ayah, qiraa)
         )''')
-        c.execute('CREATE INDEX IF NOT EXISTS idx_ayahs_surah_qiraa ON ayahs(surah, qiraa)')
 
         c.execute('''CREATE TABLE IF NOT EXISTS qiraat_variants (
-            id           INTEGER PRIMARY KEY AUTOINCREMENT,
-            surah        INTEGER NOT NULL,
-            ayah         INTEGER NOT NULL,
-            qiraa        TEXT NOT NULL,
+            id           INTEGER PRIMARY KEY,
+            surah        INTEGER NOT NULL CHECK(surah BETWEEN 1 AND 114),
+            ayah         INTEGER NOT NULL CHECK(ayah >= 1),
+            qiraa        TEXT NOT NULL CHECK(length(trim(qiraa)) > 0),
             hafs_word    TEXT NOT NULL DEFAULT '',
-            variant_text TEXT NOT NULL,
+            -- variant_text is intentionally '' for note-only shatibiyyah_durrah entries
+            variant_text TEXT NOT NULL DEFAULT '',
             note         TEXT NOT NULL DEFAULT '',
-            rule_type    TEXT DEFAULT 'farsh',
-            source       TEXT DEFAULT 'curated',
+            rule_type    TEXT NOT NULL DEFAULT 'farsh',
+            source       TEXT NOT NULL DEFAULT 'curated',
             UNIQUE(surah, ayah, qiraa, hafs_word, variant_text, note)
         )''')
-        c.execute('CREATE INDEX IF NOT EXISTS idx_variants_surah_qiraa ON qiraat_variants(surah, qiraa)')
-        c.execute('CREATE INDEX IF NOT EXISTS idx_variants_surah_qiraa_ayah ON qiraat_variants(surah, qiraa, ayah, id)')
 
         c.execute('''CREATE TABLE IF NOT EXISTS ayah_count_notes (
-            id              INTEGER PRIMARY KEY AUTOINCREMENT,
-            surah           INTEGER NOT NULL,
-            kufi_ayah       INTEGER NOT NULL,
+            id              INTEGER PRIMARY KEY,
+            surah           INTEGER NOT NULL CHECK(surah BETWEEN 1 AND 114),
+            kufi_ayah       INTEGER NOT NULL CHECK(kufi_ayah >= 1),
             counting_system TEXT NOT NULL,
             boundary_type   TEXT NOT NULL,
             anchor_word     TEXT NOT NULL DEFAULT '',
             note            TEXT NOT NULL DEFAULT '',
             UNIQUE(surah, kufi_ayah, counting_system, boundary_type, anchor_word)
         )''')
-        c.execute('CREATE INDEX IF NOT EXISTS idx_count_notes_surah ON ayah_count_notes(surah)')
-        c.execute('CREATE INDEX IF NOT EXISTS idx_count_notes_surah_ayah ON ayah_count_notes(surah, kufi_ayah, id)')
-        conn.commit()
 
-        _migrate_db(conn)
+        if is_brand_new:
+            c.execute('CREATE INDEX IF NOT EXISTS idx_ayahs_surah_qiraa_ayah ON ayahs(surah, qiraa, ayah)')
+            c.execute('CREATE INDEX IF NOT EXISTS idx_variants_surah_ayah_id ON qiraat_variants(surah, ayah, id)')
+            c.execute('CREATE INDEX IF NOT EXISTS idx_variants_source ON qiraat_variants(source)')
+            c.execute('CREATE INDEX IF NOT EXISTS idx_count_notes_surah_ayah ON ayah_count_notes(surah, kufi_ayah, id)')
+            c.execute('PRAGMA user_version = 5')
+            conn.commit()
+        else:
+            conn.commit()
+            _migrate_db(conn)
+
         _seed_curated_tables_if_empty(conn)
     finally:
         conn.close()
 
 
 def _seed_curated_tables_if_empty(conn: sqlite3.Connection):
-    c = conn.cursor()
-    c.execute('SELECT COUNT(*) FROM qiraat_variants')
-    if c.fetchone()[0] == 0:
-        seed_variants_from_file(conn)
-
-    c.execute('SELECT COUNT(*) FROM ayah_count_notes')
-    if c.fetchone()[0] == 0:
-        seed_count_notes_from_file(conn)
+    # Always run idempotent INSERT OR IGNORE so curated JSON additions propagate to existing DBs.
+    seed_variants_from_file(conn)
+    seed_count_notes_from_file(conn)
 
 
 def seed_variants_from_file(conn: sqlite3.Connection, file_path: Path | None = None) -> int:
@@ -281,19 +314,32 @@ def seed_variants_from_file(conn: sqlite3.Connection, file_path: Path | None = N
             continue
         surah = r.get('surah')
         ayah = r.get('ayah')
-        qiraa = r.get('qiraa')
-        variant_text = r.get('variant_text')
-        if not (isinstance(surah, int) and isinstance(ayah, int) and qiraa and variant_text):
+        raw_qiraa = r.get('qiraa')
+        raw_variant_text = r.get('variant_text')
+        if (
+            type(surah) is not int
+            or not (1 <= surah <= 114)
+            or type(ayah) is not int
+            or ayah < 1
+            or not isinstance(raw_qiraa, str)
+            or not isinstance(raw_variant_text, str)
+        ):
             continue
+        qiraa = raw_qiraa.strip()
+        variant_text = raw_variant_text.strip()
+        if not qiraa or not variant_text:
+            continue
+        rule_type = str(r.get('rule_type') or '').strip() or 'farsh'
+        source = str(r.get('source') or '').strip() or 'curated'
         tuples.append((
             surah,
             ayah,
-            str(qiraa).strip(),
+            qiraa,
             str(r.get('hafs_word') or '').strip(),
-            str(variant_text).strip(),
+            variant_text,
             str(r.get('note') or '').strip(),
-            str(r.get('rule_type') or 'farsh').strip(),
-            str(r.get('source') or 'curated').strip(),
+            rule_type,
+            source,
         ))
 
     if not tuples:
@@ -327,15 +373,26 @@ def seed_count_notes_from_file(conn: sqlite3.Connection, file_path: Path | None 
             continue
         surah = r.get('surah')
         kufi_ayah = r.get('kufi_ayah')
-        counting_system = r.get('counting_system')
-        boundary_type = r.get('boundary_type')
-        if not (isinstance(surah, int) and isinstance(kufi_ayah, int) and counting_system and boundary_type):
+        raw_counting_system = r.get('counting_system')
+        raw_boundary_type = r.get('boundary_type')
+        if (
+            type(surah) is not int
+            or not (1 <= surah <= 114)
+            or type(kufi_ayah) is not int
+            or kufi_ayah < 1
+            or not isinstance(raw_counting_system, str)
+            or not isinstance(raw_boundary_type, str)
+        ):
+            continue
+        counting_system = raw_counting_system.strip()
+        boundary_type = raw_boundary_type.strip()
+        if not counting_system or not boundary_type:
             continue
         tuples.append((
             surah,
             kufi_ayah,
-            str(counting_system).strip(),
-            str(boundary_type).strip(),
+            counting_system,
+            boundary_type,
             str(r.get('anchor_word') or '').strip(),
             str(r.get('note') or '').strip(),
         ))

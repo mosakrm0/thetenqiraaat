@@ -3,6 +3,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import config
+import db as db_mod
 from services import translations as tr_svc
 from services.http_client import SafeDiskCache
 
@@ -10,6 +12,10 @@ from services.http_client import SafeDiskCache
 class TestTranslationsService(unittest.TestCase):
     def setUp(self):
         self.tmpdir = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.tmp_db = Path(self.tmpdir.name) / 'tr_test.db'
+        db_mod.init_db(self.tmp_db)
+        self.db_patch = patch.object(db_mod, 'DB_PATH', self.tmp_db)
+        self.db_patch.start()
         self.cache = SafeDiskCache(Path(self.tmpdir.name) / 'cache')
         self.c1 = patch('services.translations.get_cache', return_value=self.cache)
         self.c2 = patch('services.audio.get_cache', return_value=self.cache)
@@ -20,6 +26,7 @@ class TestTranslationsService(unittest.TestCase):
         self.c2.stop()
         self.c1.stop()
         self.cache.close()
+        self.db_patch.stop()
         self.tmpdir.cleanup()
 
     def test_catalog_includes_text_only_and_audio_backed(self):
@@ -151,6 +158,39 @@ class TestTranslationsService(unittest.TestCase):
                 self.assertTrue(e1)
                 self.assertEqual(a2, {})
                 self.assertTrue(e2)
+
+    def test_qa022_normalize_lang_code_cjk_and_uzbek(self):
+        self.assertEqual(tr_svc.normalize_lang_code('Chinese'), 'zh')
+        self.assertEqual(tr_svc.normalize_lang_code('Japanese'), 'ja')
+        self.assertEqual(tr_svc.normalize_lang_code('Korean'), 'ko')
+        self.assertEqual(tr_svc.normalize_lang_code('uzbek'), 'uz')
+
+    def test_qa035_cross_source_dedup_and_max_translations_cap(self):
+        self.cache.set('everyayah_recitations', {'ayahCount': [7]}, expire=3600)
+        # Same author with two distinct editions in alquran must BOTH remain;
+        # matching author in fawaz is deduped against alquran, while two distinct fawaz editions remain.
+        self.cache.set('alquran_translations', [
+            {'key': 'alquran:en.sahih', 'source': 'alquran', 'edition': 'en.sahih', 'name': 'Sahih International', 'englishName': 'Sahih International', 'language': 'en', 'direction': 'ltr', 'mode': 'ayah-text'},
+            {'key': 'alquran:en.sahih2', 'source': 'alquran', 'edition': 'en.sahih2', 'name': 'Sahih International', 'englishName': 'Sahih International (Rev)', 'language': 'en', 'direction': 'ltr', 'mode': 'ayah-text'},
+        ], expire=3600)
+        self.cache.set('fawaz_editions_v2', [
+            {'key': 'fawaz:eng-sahih', 'source': 'fawaz', 'edition': 'eng-sahih', 'name': 'Sahih International', 'englishName': 'eng-sahih', 'language': 'en', 'direction': 'ltr', 'mode': 'ayah-text'},
+            {'key': 'fawaz:eng-custom1', 'source': 'fawaz', 'edition': 'eng-custom1', 'name': 'Same Author', 'englishName': 'eng-custom1', 'language': 'en', 'direction': 'ltr', 'mode': 'ayah-text'},
+            {'key': 'fawaz:eng-custom2', 'source': 'fawaz', 'edition': 'eng-custom2', 'name': 'Same Author', 'englishName': 'eng-custom2', 'language': 'en', 'direction': 'ltr', 'mode': 'ayah-text'},
+        ], expire=3600)
+
+        items = tr_svc.unified_translations_catalog()
+        keys = [x['key'] for x in items]
+        self.assertIn('alquran:en.sahih', keys)
+        self.assertIn('alquran:en.sahih2', keys)
+        self.assertNotIn('fawaz:eng-sahih', keys)
+        self.assertIn('fawaz:eng-custom1', keys)
+        self.assertIn('fawaz:eng-custom2', keys)
+
+        # fetch_translations_for_surah enforces MAX_TRANSLATIONS_PER_REQUEST cap
+        extra_keys = [f'unknown_key_{i}' for i in range(config.MAX_TRANSLATIONS_PER_REQUEST + 5)]
+        res, _ = tr_svc.fetch_translations_for_surah(1, extra_keys)
+        self.assertEqual(len(res), config.MAX_TRANSLATIONS_PER_REQUEST)
 
 
 if __name__ == '__main__':

@@ -1,4 +1,5 @@
 import atexit
+import http.cookiejar
 import ipaddress
 import json
 import logging
@@ -59,12 +60,21 @@ def _decode_cache_value(value):
 class SafeDiskCache:
     """SQLite + JSON disk cache with TTL support, bounded size, and no pickle deserialization."""
 
-    def __init__(self, directory: Path | str, max_entries: int = SAFE_CACHE_MAX_ENTRIES):
+    def __init__(
+        self,
+        directory: Path | str,
+        max_entries: int = SAFE_CACHE_MAX_ENTRIES,
+        max_value_bytes: int = 5 * 1024 * 1024,
+        max_total_bytes: int = 100 * 1024 * 1024,
+    ):
         cache_dir = Path(directory)
         cache_dir.mkdir(parents=True, exist_ok=True)
         self._db_path = cache_dir / 'safe_cache.db'
         self._max_entries = max(1, int(max_entries))
+        self._max_value_bytes = max(1, int(max_value_bytes))
+        self._max_total_bytes = max(1, int(max_total_bytes))
         self._writes_since_prune = 0
+        self._bytes_since_prune = 0
         self._lock = threading.Lock()
         self._closed = False
         self._conn = sqlite3.connect(str(self._db_path), timeout=5.0, check_same_thread=False)
@@ -96,8 +106,6 @@ class SafeDiskCache:
                     return default
                 raw_val, expires_at = row
                 if expires_at is not None and expires_at <= time.time():
-                    self._conn.execute('DELETE FROM cache_entries WHERE key = ?', (key,))
-                    self._conn.commit()
                     return default
                 return _decode_cache_value(json.loads(raw_val))
             except (sqlite3.Error, TypeError, ValueError):
@@ -118,6 +126,22 @@ class SafeDiskCache:
                 )''',
                 (excess,),
             )
+        total_bytes = self._conn.execute(
+            'SELECT COALESCE(SUM(LENGTH(CAST(value AS BLOB))), 0) FROM cache_entries'
+        ).fetchone()[0]
+        if total_bytes > self._max_total_bytes:
+            rows = self._conn.execute(
+                'SELECT rowid, LENGTH(CAST(value AS BLOB)) FROM cache_entries ORDER BY rowid ASC'
+            ).fetchall()
+            to_delete: list[tuple[int]] = []
+            remaining = total_bytes
+            for rowid, sz in rows:
+                if remaining <= self._max_total_bytes:
+                    break
+                to_delete.append((rowid,))
+                remaining -= sz
+            if to_delete:
+                self._conn.executemany('DELETE FROM cache_entries WHERE rowid = ?', to_delete)
 
     def set(self, key: str, value, expire: float | None = None) -> bool:
         expires_at = (time.time() + float(expire)) if expire is not None else None
@@ -125,6 +149,15 @@ class SafeDiskCache:
             encoded = json.dumps(_encode_cache_value(value), ensure_ascii=False, separators=(',', ':'))
         except (TypeError, ValueError) as exc:
             logger.warning('Cache serialization failed for %s: %s', key, exc)
+            return False
+        encoded_bytes = len(encoded.encode('utf-8'))
+        if encoded_bytes > self._max_value_bytes:
+            logger.warning(
+                'Cache value exceeds max_value_bytes (%d > %d) for %s',
+                encoded_bytes,
+                self._max_value_bytes,
+                key,
+            )
             return False
         with self._lock:
             if self._closed:
@@ -135,12 +168,23 @@ class SafeDiskCache:
                     (key, encoded, expires_at),
                 )
                 self._writes_since_prune += 1
-                if self._writes_since_prune >= 50 or self._max_entries <= 200:
+                self._bytes_since_prune += encoded_bytes
+                if (
+                    self._writes_since_prune >= 50
+                    or self._max_entries <= 200
+                    or self._max_total_bytes <= 1024 * 1024
+                    or self._bytes_since_prune >= 5 * 1024 * 1024
+                ):
                     self._writes_since_prune = 0
+                    self._bytes_since_prune = 0
                     self._prune_locked()
                 self._conn.commit()
                 return True
             except (sqlite3.Error, OSError) as exc:
+                try:
+                    self._conn.rollback()
+                except sqlite3.Error:
+                    pass
                 logger.warning('Cache write failed for %s: %s', key, exc)
                 return False
 
@@ -154,15 +198,24 @@ class SafeDiskCache:
 _http_session: requests.Session | None = None
 _proxy_http_session: requests.Session | None = None
 _http_session_lock = threading.Lock()
-_cache = SafeDiskCache(CACHE_DIR)
-atexit.register(_cache.close)
+_cache: SafeDiskCache | None = None
+_cache_lock = threading.Lock()
 
-_MP3QURAN_SUBDOMAIN_RE = re.compile(r'^(?:server\d{1,3}|cdn|download|verse)\.mp3quran\.net$')
+_MP3QURAN_SUBDOMAIN_RE = re.compile(r'^(?:server\d{1,3}|cdn|download|verse)\.mp3quran\.net$', re.ASCII)
 _ALLOWED_AUDIO_EXTENSIONS = ('.mp3', '.ogg', '.m4a', '.opus', '.wav', '.aac', '.flac')
 
 
 def get_cache() -> SafeDiskCache:
-    return _cache
+    global _cache
+    if _cache is not None:
+        return _cache
+    with _cache_lock:
+        if _cache is not None:
+            return _cache
+        cache = SafeDiskCache(CACHE_DIR)
+        atexit.register(cache.close)
+        _cache = cache
+        return _cache
 
 
 def get_http_session() -> requests.Session:
@@ -177,9 +230,11 @@ def get_http_session() -> requests.Session:
             backoff_factor=0.5,
             status_forcelist=(429, 500, 502, 503, 504),
             allowed_methods=('GET', 'POST'),
+            respect_retry_after_header=False,
         )
         adapter = HTTPAdapter(max_retries=retry, pool_connections=20, pool_maxsize=20)
         s = requests.Session()
+        s.cookies.set_policy(http.cookiejar.DefaultCookiePolicy(allowed_domains=[]))
         s.mount('https://', adapter)
         s.mount('http://', adapter)
         _http_session = s
@@ -196,6 +251,7 @@ def get_proxy_http_session() -> requests.Session:
             return _proxy_http_session
         adapter = HTTPAdapter(max_retries=Retry(total=0), pool_connections=20, pool_maxsize=20)
         s = requests.Session()
+        s.cookies.set_policy(http.cookiejar.DefaultCookiePolicy(allowed_domains=[]))
         s.mount('https://', adapter)
         _proxy_http_session = s
         return s
@@ -223,7 +279,7 @@ def is_allowed_audio_url(url: str) -> bool:
         return False
     if port not in (None, 443):
         return False
-    if parsed.query or parsed.fragment:
+    if parsed.query or parsed.fragment or parsed.params:
         return False
     raw_path = parsed.path or ''
     decoded = unquote(unquote(raw_path))
@@ -253,6 +309,36 @@ def is_allowed_audio_url(url: str) -> bool:
     return bool(_MP3QURAN_SUBDOMAIN_RE.match(host))
 
 
+_IPV4_COMPAT_NET = ipaddress.IPv6Network('::/96')
+_NAT64_WELL_KNOWN_NET = ipaddress.IPv6Network('64:ff9b::/96')
+_NAT64_LOCAL_NET = ipaddress.IPv6Network('64:ff9b:1::/48')
+
+
+def _is_public_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    if (
+        not ip.is_global
+        or ip.is_private
+        or ip.is_loopback
+        or ip.is_link_local
+        or ip.is_reserved
+        or ip.is_multicast
+        or ip.is_unspecified
+    ):
+        return False
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip.sixtofour is not None or ip.teredo is not None:
+            return False
+        if ip.ipv4_mapped is not None and not _is_public_ip(ip.ipv4_mapped):
+            return False
+        if ip in _NAT64_LOCAL_NET:
+            return False
+        if ip in _IPV4_COMPAT_NET or ip in _NAT64_WELL_KNOWN_NET:
+            embedded_v4 = ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
+            if not _is_public_ip(embedded_v4):
+                return False
+    return True
+
+
 def is_public_audio_host(url: str) -> bool:
     """Resolve hostname via DNS and reject private, loopback, link-local, or unresolvable IPs."""
     try:
@@ -276,7 +362,6 @@ def is_public_audio_host(url: str) -> bool:
             ip = ipaddress.ip_address(ip_str)
         except ValueError:
             return False
-        addr = getattr(ip, 'ipv4_mapped', None) or ip
-        if not addr.is_global:
+        if not _is_public_ip(ip):
             return False
     return True

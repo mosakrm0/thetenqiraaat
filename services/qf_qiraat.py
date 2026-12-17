@@ -73,7 +73,7 @@ def qf_qiraat_request_token(session: requests.Session) -> tuple[str, float]:
     access_token = payload.get('access_token')
     if not access_token:
         raise ValueError('QF Qiraat token response missing access_token')
-    expires_in = max(60, int(payload.get('expires_in', 3600)))
+    expires_in = max(60, int(payload.get('expires_in') or 3600))
     return access_token, time.time() + expires_in
 
 
@@ -137,7 +137,7 @@ def _norm_label(text: str) -> str:
 
 def _norm_uthmani_diff(text: str) -> str:
     s = unicodedata.normalize('NFC', str(text or ''))
-    s = re.sub(r'[\u06D6-\u06E0\u06E2-\u06EB\u06ED\u0640\u00A0\u200C\u200D٠-٩0-9۞۩\ufeff]', '', s)
+    s = re.sub(r'[\u06D6-\u06E0\u06E9\u06ED\u0640\u00A0\u200C\u200D٠-٩0-9۞۩\ufeff]', '', s)
     s = s.replace('\u06E1', '\u0652')
     s = s.replace('\u08F0', '\u064B').replace('\u08F1', '\u064C').replace('\u08F2', '\u064D')
     s = s.replace('ٱ', 'ا')
@@ -598,6 +598,7 @@ def qf_get_chapter_variants(
     pages_payloads: list[dict] = []
     page = 1
     max_pages = 50
+    not_found = False
     try:
         while page <= max_pages:
             payload = qf_qiraat_api_get(
@@ -610,6 +611,9 @@ def qf_get_chapter_variants(
                     'language':   lang,
                 },
             )
+            if payload is None:
+                not_found = True
+                break
             if not isinstance(payload, dict):
                 break
             pages_payloads.append(payload)
@@ -633,7 +637,12 @@ def qf_get_chapter_variants(
         return {}, {'enabled': True, 'status': 'error', 'attribution': 'Quran Foundation'}
 
     parsed = parse_qf_chapter_matrix(int(surah_id), pages_payloads)
-    cache.set(cache_key, {'status': 'ok', 'data': parsed}, expire=config.QF_QIRAAT_CACHE_TTL_SEC)
+    ttl = (
+        config.QF_QIRAAT_NEGATIVE_TTL_SEC
+        if (not_found and not pages_payloads)
+        else config.QF_QIRAAT_CACHE_TTL_SEC
+    )
+    cache.set(cache_key, {'status': 'ok', 'data': parsed}, expire=ttl)
     return _filter_chapter_map(parsed, qiraa_keys), {
         'enabled':     True,
         'status':      'live',

@@ -1,4 +1,6 @@
+import json
 import re
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -7,6 +9,7 @@ from unittest.mock import MagicMock, patch
 import app as app_mod
 import config
 import db as db_mod
+from services import audio as audio_svc
 from services.http_client import SafeDiskCache
 
 
@@ -245,7 +248,8 @@ class TestAppRoutes(unittest.TestCase):
         mock_resp.iter_content.return_value = [b'ID3\x03']
         with patch('services.http_client._proxy_http_session') as mock_sess:
             mock_sess.get.return_value = mock_resp
-            with patch('app.get_proxy_http_session', return_value=mock_sess):
+            with patch('app.get_proxy_http_session', return_value=mock_sess), \
+                 patch('app.is_public_audio_host', return_value=True):
                 resp = self.client.get('/api/audio-proxy?url=https://cdn.mp3quran.net/test/001.mp3')
                 self.assertEqual(resp.status_code, 200)
                 self.assertEqual(resp.data, b'ID3\x03')
@@ -254,7 +258,8 @@ class TestAppRoutes(unittest.TestCase):
         big_resp = MagicMock()
         big_resp.status_code = 200
         big_resp.headers = {'Content-Length': str(60 * 1024 * 1024)}
-        with patch('app.get_proxy_http_session') as mock_get_sess:
+        with patch('app.get_proxy_http_session') as mock_get_sess, \
+             patch('app.is_public_audio_host', return_value=True):
             mock_get_sess.return_value.get.return_value = big_resp
             resp = self.client.get('/api/audio-proxy?url=https://everyayah.com/data/x/001001.mp3')
             self.assertEqual(resp.status_code, 413)
@@ -472,13 +477,14 @@ class TestAppRoutes(unittest.TestCase):
         app_mod.limiter.enabled = True
         try:
             got_429 = False
-            for _ in range(35):
-                resp = self.client.get('/api/translations/catalog')
-                if resp.status_code == 429:
-                    got_429 = True
-                    self.assertEqual(resp.content_type, 'application/json')
-                    self.assertIn('Rate limit', resp.get_json().get('error', ''))
-                    break
+            with patch('app.unified_translations_catalog', return_value=[{'key': 'hafs_ar_text'}]):
+                for _ in range(35):
+                    resp = self.client.get('/api/translations/catalog')
+                    if resp.status_code == 429:
+                        got_429 = True
+                        self.assertEqual(resp.content_type, 'application/json')
+                        self.assertIn('Rate limit', resp.get_json().get('error', ''))
+                        break
             self.assertTrue(got_429, 'Expected 429 JSON response when rate limit exceeded')
         finally:
             app_mod.limiter.enabled = False
@@ -524,17 +530,20 @@ class TestAppRoutes(unittest.TestCase):
             self.client.get('/api/audio-proxy?url=https://everyayah.com/data/001001.mp3', headers={'Range': 'bytes=-'})
             self.assertEqual(gs.return_value.get.call_args.kwargs.get('headers'), {})
 
-        # QA-019: JSON 405 on /api/* and /healthz liveness
+        # QA-019: JSON 405 on /api/* and /healthz DB readiness
         r_405 = self.client.post('/api/surah/1')
         self.assertEqual(r_405.status_code, 405)
         self.assertEqual(r_405.content_type, 'application/json')
         r_hz = self.client.get('/healthz')
         self.assertEqual(r_hz.status_code, 200)
-        self.assertEqual(r_hz.get_json(), {'status': 'ok'})
+        self.assertEqual(r_hz.get_json(), {'status': 'ok', 'db': 'ok'})
+        with patch('app.get_db_connection', side_effect=sqlite3.OperationalError('db down')):
+            r_hz_err = self.client.get('/healthz')
+            self.assertEqual(r_hz_err.status_code, 503)
+            self.assertEqual(r_hz_err.get_json(), {'status': 'error', 'db': 'unavailable'})
 
     def test_db_migration_v3_to_v4_and_frontend_invariants(self):
         # Simulate a v3 database with NULLs and false-positive shatibiyyah_durrah rows
-        import sqlite3
         v3_db = Path(self.tmpdir.name) / 'v3.db'
         conn = sqlite3.connect(str(v3_db))
         conn.execute('CREATE TABLE ayahs (id INTEGER PRIMARY KEY AUTOINCREMENT, surah INTEGER NOT NULL, ayah INTEGER NOT NULL, qiraa TEXT NOT NULL, text TEXT NOT NULL, UNIQUE(surah, ayah, qiraa))')
@@ -548,12 +557,16 @@ class TestAppRoutes(unittest.TestCase):
         db_mod.init_db(v3_db)
         c2 = db_mod.get_db_connection(v3_db)
         try:
-            self.assertEqual(c2.execute('PRAGMA user_version').fetchone()[0], 4)
+            self.assertEqual(c2.execute('PRAGMA user_version').fetchone()[0], 5)
             rows = c2.execute("SELECT qiraa FROM qiraat_variants WHERE surah=56 AND ayah=89 AND source='shatibiyyah_durrah'").fetchall()
             self.assertEqual([r['qiraa'] for r in rows], ['_all'])
             idx_names = {r['name'] for r in c2.execute("SELECT name FROM sqlite_master WHERE type='index'")}
-            self.assertIn('idx_variants_surah_qiraa_ayah', idx_names)
+            self.assertIn('idx_ayahs_surah_qiraa_ayah', idx_names)
+            self.assertIn('idx_variants_surah_ayah_id', idx_names)
+            self.assertIn('idx_variants_source', idx_names)
             self.assertIn('idx_count_notes_surah_ayah', idx_names)
+            for dropped in ('idx_variants_surah_qiraa', 'idx_variants_surah_qiraa_ayah', 'idx_count_notes_surah', 'idx_ayahs_surah_qiraa'):
+                self.assertNotIn(dropped, idx_names)
         finally:
             c2.close()
 
@@ -566,13 +579,225 @@ class TestAppRoutes(unittest.TestCase):
         self.assertIn('a._stopped', tr_js)
         self.assertNotIn('#E6F4F4', css)
 
+    def test_qa005_matcher_khalaf_and_tariq_khalaf_guards(self):
+        from services.qiraat import _match_riwayat_in_note
+        self.assertEqual(_match_riwayat_in_note('خلف وخلاد'), ['khalaf_hamzah', 'khallad'])
+        self.assertEqual(_match_riwayat_in_note('حمزة من طريق خلف'), ['khalaf_hamzah', 'khallad'])
+        matched_imam = _match_riwayat_in_note('قرأ عاصم وحمزة والكسائي وخلف بفتح الياء')
+        self.assertIn('ishaq', matched_imam)
+        self.assertIn('idris', matched_imam)
+
+    def test_qa007_qa024_qa033_qa041_qa043_api_and_error_pages(self):
+        # QA-007: Warsh Surah 5 has 122 ayahs (> Kufi 120); hafs stays capped at 120
+        conn = db_mod.get_db_connection(self.tmp_db)
+        try:
+            conn.execute("INSERT OR REPLACE INTO ayahs (surah, ayah, qiraa, text) VALUES (5, 122, 'warsh', 'آية ١٢٢')")
+            conn.commit()
+        finally:
+            conn.close()
+        with audio_svc._qiraa_ayah_counts_lock:
+            audio_svc._QIRAA_AYAH_COUNTS.clear()
+
+        with patch('app.qf_is_enabled', return_value=False):
+            r_w121 = self.client.get('/api/audio/ayah?qiraa=warsh&surah=5&ayah=121')
+            r_w122 = self.client.get('/api/audio/ayah?qiraa=warsh&surah=5&ayah=122')
+            r_qf_w122 = self.client.get('/api/qf/ayah-url?qiraa=warsh&surah=5&ayah=122')
+            r_h121 = self.client.get('/api/audio/ayah?qiraa=hafs&surah=5&ayah=121')
+            self.assertEqual(r_w121.status_code, 200)
+            self.assertEqual(r_w122.status_code, 200)
+            self.assertEqual(r_qf_w122.status_code, 200)
+            self.assertEqual(r_h121.status_code, 400)
+
+        # QA-024: Unknown/mixed qiraat key returns 400
+        self.assertEqual(self.client.get('/api/surah/1?qiraat=hafs,bad').status_code, 400)
+
+        # QA-033: Invalid translation keys rejected with 400
+        self.assertEqual(self.client.get('/api/translations/surah/1?keys=<script>').status_code, 400)
+
+        # QA-041: Control characters in raw reciter param rejected with 400
+        self.assertEqual(self.client.get('/api/audio/surah-map?qiraa=hafs&surah=1&reciter=x%0a').status_code, 400)
+
+        # QA-043: RTL HTML error page on non-/api/ 404, Cache-Control: no-cache on HTML pages, static assets 200
+        r_404_html = self.client.get('/does-not-exist')
+        self.assertEqual(r_404_html.status_code, 404)
+        self.assertIn('text/html', r_404_html.content_type)
+        html_404 = r_404_html.get_data(as_text=True)
+        self.assertIn('dir="rtl"', html_404)
+        self.assertIn('error-heading', html_404)
+        self.assertIn('404', html_404)
+
+        for route in ('/', '/readings', '/translations', '/intro', '/feedback'):
+            res = self.client.get(route)
+            self.assertEqual(res.status_code, 200)
+            self.assertEqual(res.headers.get('Cache-Control'), 'no-cache')
+
+        for asset in ('/static/favicon.svg', '/static/theme-init.js'):
+            res = self.client.get(asset)
+            self.assertEqual(res.status_code, 200)
+
+    def test_qa014_qa019_qa030_qa031_qa032_db_v5_constraints_query_plans_and_idempotent_seeds(self):
+        fresh_db = Path(self.tmpdir.name) / 'fresh_v5.db'
+        with patch('db._migrate_db') as mock_migrate:
+            db_mod.init_db(fresh_db)
+            mock_migrate.assert_not_called()
+
+        conn = db_mod.get_db_connection(fresh_db)
+        try:
+            self.assertEqual(conn.execute('PRAGMA user_version').fetchone()[0], 5)
+            ddls = conn.execute(
+                "SELECT name, sql FROM sqlite_master WHERE type='table' AND name IN ('ayahs', 'qiraat_variants', 'ayah_count_notes')"
+            ).fetchall()
+            for row in ddls:
+                self.assertNotIn('AUTOINCREMENT', row['sql'])
+
+            # CHECK constraints enforced
+            for bad_sql, params in (
+                ("INSERT INTO ayahs (surah, ayah, qiraa, text) VALUES (?, ?, ?, ?)", (0, 1, 'hafs', 'ok')),
+                ("INSERT INTO ayahs (surah, ayah, qiraa, text) VALUES (?, ?, ?, ?)", (115, 1, 'hafs', 'ok')),
+                ("INSERT INTO ayahs (surah, ayah, qiraa, text) VALUES (?, ?, ?, ?)", (1, 0, 'hafs', 'ok')),
+                ("INSERT INTO ayahs (surah, ayah, qiraa, text) VALUES (?, ?, ?, ?)", (1, 1, '   ', 'ok')),
+                ("INSERT INTO ayahs (surah, ayah, qiraa, text) VALUES (?, ?, ?, ?)", (1, 1, 'hafs', '   ')),
+            ):
+                with self.assertRaises(sqlite3.IntegrityError):
+                    conn.execute(bad_sql, params)
+
+            # EXPLAIN QUERY PLAN uses v5 indexes without table scans or temp B-trees
+            eqp_ayahs_in = ' '.join(
+                r[3] for r in conn.execute(
+                    "EXPLAIN QUERY PLAN SELECT ayah, qiraa, text FROM ayahs WHERE surah = 1 AND qiraa IN ('hafs', 'warsh') ORDER BY ayah"
+                ).fetchall()
+            )
+            self.assertIn('USING INDEX', eqp_ayahs_in)
+            self.assertNotIn('SCAN ayahs', eqp_ayahs_in)
+            self.assertNotIn('USE TEMP B-TREE', eqp_ayahs_in)
+
+            eqp_ayahs_eq = ' '.join(
+                r[3] for r in conn.execute(
+                    "EXPLAIN QUERY PLAN SELECT ayah, text FROM ayahs WHERE surah = 1 AND qiraa = 'hafs' ORDER BY ayah"
+                ).fetchall()
+            )
+            self.assertIn('idx_ayahs_surah_qiraa_ayah', eqp_ayahs_eq)
+
+            eqp_vars = ' '.join(
+                r[3] for r in conn.execute(
+                    "EXPLAIN QUERY PLAN SELECT ayah, qiraa, hafs_word, variant_text, note, rule_type, source FROM qiraat_variants WHERE surah = 1 AND qiraa IN ('hafs', '_all') ORDER BY ayah, id"
+                ).fetchall()
+            )
+            self.assertIn('idx_variants_surah_ayah_id', eqp_vars)
+            self.assertNotIn('SCAN qiraat_variants', eqp_vars)
+            self.assertNotIn('USE TEMP B-TREE', eqp_vars)
+
+            eqp_source = ' '.join(
+                r[3] for r in conn.execute(
+                    "EXPLAIN QUERY PLAN DELETE FROM qiraat_variants WHERE source = 'shatibiyyah_durrah'"
+                ).fetchall()
+            )
+            self.assertIn('idx_variants_source', eqp_source)
+
+            eqp_notes = ' '.join(
+                r[3] for r in conn.execute(
+                    "EXPLAIN QUERY PLAN SELECT kufi_ayah, counting_system, boundary_type, anchor_word, note FROM ayah_count_notes WHERE surah = 1 ORDER BY kufi_ayah, id"
+                ).fetchall()
+            )
+            self.assertIn('idx_count_notes_surah_ayah', eqp_notes)
+            self.assertNotIn('SCAN ayah_count_notes', eqp_notes)
+            self.assertNotIn('USE TEMP B-TREE', eqp_notes)
+
+            # Curated seeds merge idempotently into non-empty DBs
+            before_v = conn.execute('SELECT COUNT(*) FROM qiraat_variants').fetchone()[0]
+            self.assertGreater(before_v, 0)
+            extra_seed = Path(self.tmpdir.name) / 'extra_variants.json'
+            extra_seed.write_text(json.dumps([
+                {'surah': 1, 'ayah': 4, 'qiraa': 'hafs', 'hafs_word': 'مَـٰلِكِ', 'variant_text': 'مَـٰلِكِ', 'note': 'idempotent-probe-row'},
+            ]), encoding='utf-8')
+            added_1 = db_mod.seed_variants_from_file(conn, extra_seed)
+            added_2 = db_mod.seed_variants_from_file(conn, extra_seed)
+            self.assertEqual(added_1, 1)
+            self.assertEqual(added_2, 0)
+        finally:
+            conn.close()
+
+    def test_qa036_local_variant_full_note_dedup(self):
+        from services.qiraat import get_surah_variants_with_meta
+        prefix = 'أ' * 90
+        note1 = f'{prefix} الأول'
+        note2 = f'{prefix} الثاني'
+        conn = db_mod.get_db_connection(self.tmp_db)
+        try:
+            conn.executemany(
+                "INSERT INTO qiraat_variants (surah, ayah, qiraa, hafs_word, variant_text, note, source) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                [
+                    (1, 4, 'warsh', 'مَـٰلِكِ', 'مَلِكِ', note1, 'curated'),
+                    (1, 4, 'warsh', 'مَـٰلِكِ', 'مَلِكِ', note2, 'curated'),
+                ],
+            )
+            conn.commit()
+            variants, _ = get_surah_variants_with_meta(conn, 1, ['warsh'], include_qf=False)
+            notes = [v['note'] for v in variants['warsh'][4]]
+            self.assertIn(note1, notes)
+            self.assertIn(note2, notes)
+        finally:
+            conn.close()
+
+    def test_qa008_to_qa042_frontend_static_and_template_invariants(self):
+        root = Path(config.BASE_DIR)
+        self.assertTrue((root / 'static' / 'theme-init.js').exists())
+        self.assertTrue((root / 'static' / 'favicon.svg').exists())
+        self.assertTrue((root / 'templates' / 'error.html').exists())
+
+        base_html = (root / 'templates' / 'base.html').read_text(encoding='utf-8')
+        self.assertIn('/static/favicon.svg', base_html)
+        self.assertIn('/static/theme-init.js', base_html)
+
+        # No inline style="..." attributes across rendered pages (including error.html)
+        for route in ('/', '/readings', '/translations', '/intro', '/feedback', '/does-not-exist'):
+            html = self.client.get(route).get_data(as_text=True)
+            self.assertIsNone(re.search(r'\bstyle\s*=', html), f'Found inline style= in {route}')
+
+        common_js = (root / 'static' / 'common.js').read_text(encoding='utf-8')
+        self.assertIn('sb.inert', common_js)
+        self.assertIn("['https:', 'blob:', 'data:']", common_js)
+
+        css = (root / 'static' / 'style.css').read_text(encoding='utf-8')
+        self.assertIn('visibility: hidden;', css)
+        self.assertIn('[dir="ltr"].qc-text', css)
+
+        sc_js = (root / 'static' / 'script.js').read_text(encoding='utf-8')
+        tr_js = (root / 'static' / 'translations.js').read_text(encoding='utf-8')
+        self.assertNotIn('copyText', sc_js)
+        self.assertNotIn('copyText', tr_js)
+        self.assertIn('AbortController', sc_js)
+        self.assertIn('AbortController', tr_js)
+        self.assertIn('a.load()', sc_js)
+        self.assertIn('a.ended', sc_js)
+
 
 class TestRealQuranDbInvariants(unittest.TestCase):
+    def setUp(self):
+        self.tmpdir = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.tmp_cache = SafeDiskCache(Path(self.tmpdir.name) / 'cache')
+        self.cache_patch = patch('services.http_client._cache', self.tmp_cache)
+        self.get_cache_patch = patch('services.http_client.get_cache', return_value=self.tmp_cache)
+        self.cache_patch.start()
+        self.get_cache_patch.start()
+
+    def tearDown(self):
+        self.get_cache_patch.stop()
+        self.cache_patch.stop()
+        self.tmp_cache.close()
+        self.tmpdir.cleanup()
+
     def test_real_db_alignment_and_khalaf_coverage(self):
         real_db = Path(config.BASE_DIR) / 'quran.db'
         if not real_db.exists():
             self.skipTest('quran.db not present')
-        conn = db_mod.get_db_connection(real_db)
+
+        def _connect_ro():
+            c = sqlite3.connect(f'file:{real_db}?mode=ro', uri=True)
+            c.row_factory = sqlite3.Row
+            return c
+
+        conn = _connect_ro()
         try:
             cnt = conn.execute("SELECT COUNT(*) FROM ayahs WHERE qiraa='hafs'").fetchone()[0]
             if cnt < 6236:
@@ -587,7 +812,8 @@ class TestRealQuranDbInvariants(unittest.TestCase):
         app_mod.app.config['TESTING'] = True
         app_mod.limiter.enabled = False
         client = app_mod.app.test_client()
-        r3 = client.get('/api/surah/3?qiraat=hafs,warsh').get_json()
+        with patch('app.get_db_connection', side_effect=_connect_ro):
+            r3 = client.get('/api/surah/3?qiraat=hafs,warsh').get_json()
         self.assertIn('أَلَٓمِّٓ', r3['data']['warsh']['ayahs'][0]['text'])
         self.assertIn('لْحَي', r3['data']['warsh']['ayahs'][1]['text'])
 
@@ -619,23 +845,35 @@ class TestRealQuranDbInvariants(unittest.TestCase):
         self.assertIs(first, second)
 
     def test_qa001_dockerfile_hardening(self):
-        dockerfile = (Path(__file__).resolve().parent.parent / 'Dockerfile').read_text(encoding='utf-8')
+        root = Path(__file__).resolve().parent.parent
+        dockerfile = (root / 'Dockerfile').read_text(encoding='utf-8')
         self.assertNotIn('chown -R appuser:appgroup /app\n', dockerfile)
         self.assertIn('chown -R appuser:appgroup /app/.cache /app/db', dockerfile)
+        self.assertIn('ENV PORT=7860', dockerfile)
         self.assertIn('ENV DB_PATH=/app/db/quran.db', dockerfile)
+        dockerignore = root / '.dockerignore'
+        self.assertTrue(dockerignore.exists())
+        di_text = dockerignore.read_text(encoding='utf-8')
+        for entry in ('.cache', 'tests', '.git', '.venv'):
+            self.assertIn(entry, di_text)
 
     def test_qa005_is_public_audio_host_and_proxy_block(self):
         from services.http_client import is_public_audio_host
 
-        for private_ip in ('127.0.0.1', '10.0.0.1', '169.254.169.254', '::1', '::ffff:127.0.0.1'):
+        for private_ip in ('127.0.0.1', '10.0.0.1', '169.254.169.254', '::1', '::ffff:127.0.0.1', '::7f00:1', '64:ff9b::127.0.0.1'):
             with patch('services.http_client.socket.getaddrinfo', return_value=[(2, 1, 6, '', (private_ip, 0))]):
-                self.assertFalse(is_public_audio_host('everyayah.com'))
+                self.assertFalse(is_public_audio_host('https://everyayah.com/data/001001.mp3'))
 
         with patch('services.http_client.socket.getaddrinfo', side_effect=OSError('dns fail')):
-            self.assertFalse(is_public_audio_host('everyayah.com'))
+            self.assertFalse(is_public_audio_host('https://everyayah.com/data/001001.mp3'))
 
         with patch('services.http_client.socket.getaddrinfo', return_value=[(2, 1, 6, '', ('93.184.216.34', 0))]):
-            self.assertTrue(is_public_audio_host('everyayah.com'))
+            self.assertTrue(is_public_audio_host('https://everyayah.com/data/001001.mp3'))
+
+        # QA-020: Reject ;.. traversal/params and Unicode digit subdomains
+        self.assertFalse(app_mod.is_allowed_audio_url('https://everyayah.com/data/;../001001.mp3'))
+        self.assertFalse(app_mod.is_allowed_audio_url('https://everyayah.com/data/001001.mp3;..'))
+        self.assertFalse(app_mod.is_allowed_audio_url('https://server١.mp3quran.net/test/001.mp3'))
 
         app_mod.app.config['TESTING'] = True
         app_mod.limiter.enabled = False

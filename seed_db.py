@@ -8,6 +8,7 @@ at most once per run instead of 114 times.
 import argparse
 import json
 import logging
+import sqlite3
 import sys
 import time
 from pathlib import Path
@@ -47,42 +48,56 @@ def build_http_session():
     return session
 
 
-def fetch_alquran(session, surah, text_id):
-    url = f"https://api.alquran.cloud/v1/surah/{surah}/{text_id}"
-    resp = session.get(url, timeout=REQUEST_TIMEOUT)
-    resp.raise_for_status()
-    data = resp.json()
-    ayahs = {}
-    for ayah in data.get('data', {}).get('ayahs', []):
-        verse = ayah.get('numberInSurah')
-        text = ayah.get('text')
-        if isinstance(verse, int) and isinstance(text, str):
-            ayahs[verse] = text
-    return ayahs
-
-
-def fetch_fawaz(session, surah, text_id):
-    url = f"https://cdn.jsdelivr.net/gh/fawazahmed0/quran-api@1/editions/{text_id}/{surah}.json"
-    resp = session.get(url, timeout=REQUEST_TIMEOUT)
-    resp.raise_for_status()
-    data = resp.json()
-    ayahs = {}
-    for ayah in data.get('chapter', []):
-        verse = ayah.get('verse')
-        text = ayah.get('text')
-        if isinstance(verse, int) and isinstance(text, str):
-            ayahs[verse] = text
-    return ayahs
-
-
 def _to_int(v):
-    if isinstance(v, int):
+    if type(v) is int:
         return v
     if isinstance(v, str):
         v = v.strip()
         if v.isdigit():
             return int(v)
     return None
+
+
+def fetch_alquran(session, surah, text_id):
+    sura_no = _to_int(surah)
+    if type(sura_no) is not int or not (1 <= sura_no <= 114):
+        return {}
+    url = f"https://api.alquran.cloud/v1/surah/{sura_no}/{text_id}"
+    resp = session.get(url, timeout=REQUEST_TIMEOUT)
+    resp.raise_for_status()
+    data = resp.json()
+    ayahs = {}
+    for ayah in data.get('data', {}).get('ayahs', []):
+        if not isinstance(ayah, dict):
+            continue
+        verse = ayah.get('numberInSurah')
+        text = ayah.get('text')
+        if type(verse) is int and verse >= 1 and isinstance(text, str):
+            cleaned = text.strip()
+            if cleaned:
+                ayahs[verse] = cleaned
+    return ayahs
+
+
+def fetch_fawaz(session, surah, text_id):
+    sura_no = _to_int(surah)
+    if type(sura_no) is not int or not (1 <= sura_no <= 114):
+        return {}
+    url = f"https://cdn.jsdelivr.net/gh/fawazahmed0/quran-api@1/editions/{text_id}/{sura_no}.json"
+    resp = session.get(url, timeout=REQUEST_TIMEOUT)
+    resp.raise_for_status()
+    data = resp.json()
+    ayahs = {}
+    for ayah in data.get('chapter', []):
+        if not isinstance(ayah, dict):
+            continue
+        verse = ayah.get('verse')
+        text = ayah.get('text')
+        if type(verse) is int and verse >= 1 and isinstance(text, str):
+            cleaned = text.strip()
+            if cleaned:
+                ayahs[verse] = cleaned
+    return ayahs
 
 
 def load_kfgqpc_by_surah(session, text_id, mem_cache: dict) -> dict[int, dict[int, str]]:
@@ -111,17 +126,30 @@ def load_kfgqpc_by_surah(session, text_id, mem_cache: dict) -> dict[int, dict[in
         sura_no = _to_int(raw_sura)
         verse = _to_int(row.get('aya_no'))
         text = row.get('aya_text')
-        if isinstance(sura_no, int) and isinstance(verse, int) and isinstance(text, str) and text:
-            by_surah.setdefault(sura_no, {})[verse] = text
+        if (
+            type(sura_no) is int
+            and 1 <= sura_no <= 114
+            and type(verse) is int
+            and verse >= 1
+            and isinstance(text, str)
+        ):
+            cleaned = text.strip()
+            if cleaned:
+                by_surah.setdefault(sura_no, {})[verse] = cleaned
 
     mem_cache[text_id] = by_surah
     return by_surah
 
 
 def fetch_kfgqpc(session, surah, text_id, mem_cache: dict | None = None):
+    sura_no = _to_int(surah)
+    if type(sura_no) is not int or not (1 <= sura_no <= 114):
+        return {}
+    if mem_cache is not None and text_id in mem_cache:
+        return mem_cache[text_id].get(sura_no, {})
     cache = mem_cache if mem_cache is not None else {}
     by_surah = load_kfgqpc_by_surah(session, text_id, cache)
-    return by_surah.get(int(surah), {})
+    return by_surah.get(sura_no, {})
 
 
 def fetch_qiraa_ayahs(session, surah, qiraa, kfgqpc_cache: dict):
@@ -138,13 +166,33 @@ def _load_expected_surah_counts() -> dict[int, int]:
         return {}
     try:
         items = json.loads(path.read_text(encoding='utf-8'))
-        return {int(s['number']): int(s['numberOfAyahs']) for s in items}
+        if not isinstance(items, list):
+            return {}
+        counts: dict[int, int] = {}
+        for s in items:
+            if not isinstance(s, dict):
+                continue
+            num = s.get('number')
+            cnt = s.get('numberOfAyahs')
+            if type(num) is int and 1 <= num <= 114 and type(cnt) is int and cnt >= 1:
+                counts[num] = cnt
+        return counts
     except (KeyError, OSError, TypeError, ValueError):
         return {}
 
 
+def _close_db_connection(conn: sqlite3.Connection):
+    try:
+        conn.execute('PRAGMA wal_checkpoint(TRUNCATE);')
+    except sqlite3.Error as err:
+        logger.warning('WAL checkpoint failed: %s', err)
+    finally:
+        conn.close()
+
+
 def seed(start_surah=1, end_surah=114, pause=0.1, qiraa_filter: set[str] | None = None, force: bool = False):
     kfgqpc_cache: dict = {}
+    failed_kfgqpc_ids: set[str] = set()
     kufi_counts = _load_expected_surah_counts()
     conn = get_db_connection(DB_PATH)
     try:
@@ -163,25 +211,33 @@ def seed(start_surah=1, end_surah=114, pause=0.1, qiraa_filter: set[str] | None 
                         c.execute('SELECT COUNT(*) FROM ayahs WHERE surah = ? AND qiraa = ?', (surah, q['key']))
                         existing_cnt = c.fetchone()[0]
                         if q['source'] == 'kfgqpc':
-                            if q['textId'] not in kfgqpc_cache:
+                            if q['textId'] not in kfgqpc_cache and q['textId'] not in failed_kfgqpc_ids:
                                 try:
                                     load_kfgqpc_by_surah(session, q['textId'], kfgqpc_cache)
                                 except (requests.RequestException, TypeError, ValueError) as err:
+                                    failed_kfgqpc_ids.add(q['textId'])
+                                    kfgqpc_cache[q['textId']] = {}
                                     logger.warning('Failed to preload KFGQPC dataset for %s: %s', q['key'], err)
                             expected_cnt = len(kfgqpc_cache.get(q['textId'], {}).get(surah, {}))
                         elif q.get('countingSystem') == 'kufi':
                             expected_cnt = kufi_counts.get(surah, 0)
                         else:
                             expected_cnt = 0
-                        if (expected_cnt > 0 and existing_cnt >= expected_cnt) or (expected_cnt == 0 and existing_cnt > 0):
+                        if expected_cnt > 0 and existing_cnt >= expected_cnt:
                             continue
 
                     try:
                         ayah_map = fetch_qiraa_ayahs(session, surah, q, kfgqpc_cache)
                     except requests.RequestException as err:
+                        if q['source'] == 'kfgqpc':
+                            failed_kfgqpc_ids.add(q['textId'])
+                            kfgqpc_cache.setdefault(q['textId'], {})
                         logger.warning('Network error for %s surah %s: %s', q['key'], surah, err)
                         continue
                     except (TypeError, ValueError) as err:
+                        if q['source'] == 'kfgqpc':
+                            failed_kfgqpc_ids.add(q['textId'])
+                            kfgqpc_cache.setdefault(q['textId'], {})
                         logger.warning('Parse error for %s surah %s: %s', q['key'], surah, err)
                         continue
 
@@ -203,7 +259,7 @@ def seed(start_surah=1, end_surah=114, pause=0.1, qiraa_filter: set[str] | None 
         finally:
             session.close()
     finally:
-        conn.close()
+        _close_db_connection(conn)
 
     logger.info('Seeding complete.')
 
@@ -233,7 +289,7 @@ if __name__ == '__main__':
             n_cnt = seed_count_notes_from_file(conn)
             logger.info('Seeded variants (+%s), count notes (+%s).', v_cnt, n_cnt)
         finally:
-            conn.close()
+            _close_db_connection(conn)
 
     if args.sync_ayah_map:
         conn = get_db_connection(DB_PATH)
@@ -241,7 +297,7 @@ if __name__ == '__main__':
             added = sync_ayah_map_from_github(conn)
             logger.info('Synced qiraat-ayah-map (+%s rows).', added)
         finally:
-            conn.close()
+            _close_db_connection(conn)
 
     if args.sync_qiraat_notes:
         conn = get_db_connection(DB_PATH)
@@ -249,7 +305,7 @@ if __name__ == '__main__':
             added = sync_qiraat_notes_from_github(conn)
             logger.info('Synced 604-page qiraat-notes (+%s rows).', added)
         finally:
-            conn.close()
+            _close_db_connection(conn)
 
     if not args.skip_ayahs:
         start = max(1, min(114, args.start_surah))

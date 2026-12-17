@@ -40,6 +40,7 @@ thetenqiraaat/
 ├── services/
 │   ├── http_client.py       # Shared HTTP session, SafeDiskCache & SSRF guard
 │   ├── qiraat.py            # Qiraat text, 604-page Farsh/Usul & ayah-counting service
+│   ├── qf_qiraat.py         # Quran Foundation OAuth2 live Qira'at v4 client
 │   ├── audio.py             # 4-tier audio resolver & reciter discovery
 │   └── translations.py      # Concurrent deduplicated translations catalog & fetcher
 ├── templates/               # Jinja2 templates (index, readings, translations, intro, feedback)
