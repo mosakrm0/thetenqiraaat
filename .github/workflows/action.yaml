@@ -43,8 +43,8 @@ jobs:
 
       - name: Health check
         run: |
-          curl --fail --retry 15 --retry-connrefused --retry-delay 2 http://localhost:7860/healthz
-          curl --fail --retry 3 --retry-connrefused --retry-delay 2 http://localhost:7860/
+          curl --fail --show-error --silent --retry 15 --retry-all-errors --retry-delay 2 --max-time 5 http://localhost:7860/healthz
+          curl --fail --show-error --silent --retry 3 --retry-all-errors --retry-delay 2 --max-time 5 http://localhost:7860/ > /dev/null
 
       - name: View container logs (on failure)
         if: failure()
